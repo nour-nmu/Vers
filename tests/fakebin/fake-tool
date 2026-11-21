@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Test double for external tools. The name of the symlink selects the tool.
+set -u
+
+tool="$(basename "$0")"
+FIX="${VERS_FIXTURES:?VERS_FIXTURES is not set}"
+
+# Tests that pre-seed an output file (malformed/empty cases) can stop the fake
+# tool from overwriting it, so the parser under test sees the seeded content.
+if [[ "${VERS_FAKE_SKIP_WRITE:-0}" == "1" ]]; then
+  exit 0
+fi
+
+# Optional argument log, used to assert the exact flags a stage passes.
+if [[ -n "${VERS_FAKE_ARGLOG:-}" ]]; then
+  printf '%s\t%s\n' "$tool" "$*" >> "$VERS_FAKE_ARGLOG"
+fi
+
+get_arg() {
+  local flag="$1"; shift
+  while (( $# )); do
+    if [[ "$1" == "$flag" ]]; then
+      printf '%s' "${2:-}"
+      return 0
+    fi
+    shift
+  done
+  return 1
+}
+
+get_eq() {
+  local prefix="$1"; shift
+  local a
+  for a in "$@"; do
+    if [[ "$a" == "$prefix"* ]]; then
+      printf '%s' "${a#"$prefix"}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+case "$tool" in
+  amass)
+    printf 'sub.example.com\nwww.example.com\n'
+    ;;
+  httpx)
+    out="$(get_arg -o "$@")"
+    [[ -n "$out" ]] && cp "$FIX/httpx.jsonl" "$out"
+    ;;
+  wappy)
+    out="$(get_eq --output= "$@")"
+    [[ -z "$out" ]] && out="$(get_arg --output "$@")"
+    [[ -n "$out" ]] && cp "$FIX/wappy.jsonl" "$out"
+    ;;
+  whatweb)
+    out="$(get_eq --log-json= "$@")"
+    [[ -n "$out" ]] && cp "$FIX/whatweb.json" "$out"
+    ;;
+  retire)
+    out="$(get_arg --outputpath "$@")"
+    [[ -n "$out" ]] && cp "$FIX/retire.json" "$out"
+    ;;
+  testssl.sh|testssl)
+    out="$(get_arg --jsonfile "$@")"
+    [[ -n "$out" ]] && cp "$FIX/testssl.json" "$out"
+    ;;
+  nuclei)
+    out="$(get_arg -o "$@")"
+    [[ -n "$out" ]] && cp "$FIX/nuclei.jsonl" "$out"
+    ;;
+  nmap)
+    out="$(get_arg -oN "$@")"
+    [[ -n "$out" ]] && cp "$FIX/nmap.txt" "$out"
+    ;;
+  wpscan)
+    out="$(get_arg --output "$@")"
+    [[ -n "$out" ]] && cp "$FIX/wpscan.json" "$out"
+    ;;
+  droopescan)
+    cat "$FIX/droopescan.json"
+    ;;
+  cmsmap)
+    out="$(get_arg -o "$@")"
+    [[ -n "$out" ]] && cp "$FIX/cmsmap.txt" "$out"
+    ;;
+  joomscan|joomscan.pl)
+    cat "$FIX/joomscan.txt"
+    ;;
+  wafw00f)
+    # Clean target: no WAF fingerprint.
+    ;;
+  nc)
+    # No banner in the mock environment.
+    ;;
+  curl)
+    out=""; hdr=""; url=""
+    while (( $# )); do
+      case "$1" in
+        -o) out="${2:-}"; shift 2 ;;
+        -D) hdr="${2:-}"; shift 2 ;;
+        -H|-A|--max-time|-w) shift 2 ;;
+        -X) shift 2 ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+      esac
+    done
+
+    if [[ "$hdr" == "-" ]]; then
+      printf 'HTTP/1.1 200 OK\r\nServer: nginx/1.18.0\r\n\r\n'
+    elif [[ -n "$hdr" ]]; then
+      printf 'HTTP/1.1 200 OK\r\nServer: nginx/1.18.0\r\n' > "$hdr"
+    fi
+
+    body=""
+    case "$url" in
+      *crt.sh*) body="$(cat "$FIX/crtsh.json")" ;;
+      *readme.html*) body="WordPress version 6.4.2" ;;
+      */feed/*) body='<generator>https://wordpress.org/?v=6.4.2</generator> WordPress.com' ;;
+      *.js*) body='console.log("fake js");' ;;
+      *.css*) body='/* fake css */' ;;
+      *version.txt*) body='wordpress-6.4.2' ;;
+      *) body='<html><head><meta name="generator" content="WordPress 6.4.2"></head><body><script src="/app.js"></script><script src="/vendor.js"></script></body></html>' ;;
+    esac
+
+    if [[ -n "$out" && "$out" != "/dev/null" ]]; then
+      printf '%s' "$body" > "$out"
+    elif [[ -z "$hdr" || "$hdr" != "-" ]]; then
+      printf '%s' "$body"
+    fi
+    ;;
+  *)
+    printf 'fake-tool: unhandled tool %s\n' "$tool" >&2
+    exit 1
+    ;;
+esac

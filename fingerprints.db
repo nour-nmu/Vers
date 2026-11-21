@@ -1,0 +1,17 @@
+# Vers static-asset fingerprint map
+# Format (whitespace-separated):
+#   <algo>  <hexdigest>  <url-path>  <technology>  <version>
+#
+# algo: sha256 | sha1 | md5
+# url-path: path on the target, including leading slash
+# Extend this file with hashes from your own golden / patched images.
+#
+# Lines beginning with # are ignored.
+#
+# Examples (populate with hashes from authorized golden builds):
+# sha256  <hash>  /readme.html                              WordPress  6.4.2
+# sha256  <hash>  /wp-includes/js/wp-embed.min.js           WordPress  6.4.2
+# sha256  <hash>  /wp-includes/js/jquery/jquery.min.js      jQuery     3.7.1
+# sha256  <hash>  /CHANGELOG.txt                            Drupal     10.2.0
+# sha256  <hash>  /administrator/manifests/files/joomla.xml Joomla     5.0.3
+# md5     <hash>  /favicon.ico                              WordPress  6.1.1

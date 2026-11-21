@@ -1,0 +1,121 @@
+# =============================================================================
+# Vers — .gitignore
+#
+# Ignore generated scan output, temporary files, backups, local credentials,
+# and OS/editor noise. Source code, documentation, tests, and the fingerprint
+# database are intentionally NOT ignored.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Scan artifacts and generated reports
+# -----------------------------------------------------------------------------
+vers-artifacts/
+*.artifacts/
+
+# Common report/output names (wherever the user writes them)
+report.json
+out.json
+scan.json
+results.json
+audit.json
+findings.tsv
+findings.jsonl
+vulnerabilities.jsonl
+cve-ready.json
+amass-raw.txt
+subdomains.txt
+discovered-urls.txt
+live-urls.txt
+wappy.jsonl
+nuclei.jsonl
+retire-scripts.txt
+retire-map.tsv
+retire-results.tsv
+
+# -----------------------------------------------------------------------------
+# Temporary files and logs
+# -----------------------------------------------------------------------------
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*.swn
+*~
+.*.swp
+.*.swo
+.tmp/
+tmp/
+.cache/
+
+# -----------------------------------------------------------------------------
+# Backup versions
+# -----------------------------------------------------------------------------
+*.bak
+*.old
+*.orig
+*.rej
+*.save
+*.save.*
+
+# -----------------------------------------------------------------------------
+# Credentials, API keys, and local environment files
+# -----------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+.envrc
+.direnv/
+.venv/
+venv/
+
+# Key material and certificates
+*.key
+*.pem
+*.p12
+*.pfx
+*.keystore
+*.jks
+
+# Local secret stores / token files
+.secrets
+.secrets.*
+secrets.*
+credentials.*
+token.txt
+.wpscan-token
+wpscan-token.txt
+
+# -----------------------------------------------------------------------------
+# OS-generated files
+# -----------------------------------------------------------------------------
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+Icon?
+.Spotlight-V100
+.Trashes
+.fseventsd
+.TemporaryItems
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# -----------------------------------------------------------------------------
+# Editor / IDE local state
+# -----------------------------------------------------------------------------
+.idea/
+.vscode/
+*.code-workspace
+
+# -----------------------------------------------------------------------------
+# Never ignore project source, documentation, tests, or the fingerprint database
+# -----------------------------------------------------------------------------
+!vers
+!README.md
+!fingerprints.db
+!docs/**
+!tests/**

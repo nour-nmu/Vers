@@ -1,0 +1,5 @@
+Starting Nmap 7.94 ( https://nmap.org )
+Nmap scan report for example.com
+PORT    STATE SERVICE VERSION
+443/tcp open  https   nginx 1.18.0
+|_http-server-header: Apache/2.4.49

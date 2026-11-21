@@ -1,0 +1,6 @@
+{"template-id":"tech-detect","matcher-name":"WordPress","matched-at":"https://example.com","info":{"metadata":{}}}
+{"template-id":"nginx-version","extracted-results":["1.18.0"],"matched-at":"https://example.com","info":{"metadata":{}}}
+{"template-id":"php-detect","extracted-results":["PHP 8.1.2"],"matched-at":"https://example.com","info":{"metadata":{}}}
+{"template-id":"metatag-cms","extracted-results":["Joomla! 4.2.0"],"matched-at":"https://example.com","info":{"metadata":{}}}
+{"template-id":"CVE-2021-41773","matcher-name":"Apache 2.4.49 Path Traversal","extracted-results":["2.4.49"],"matched-at":"https://example.com","info":{"metadata":{"product":"Apache"}}}
+{"template-id":"custom-check","matcher-name":"CVE-2024-9999","extracted-results":["9.9.9"],"matched-at":"https://example.com","info":{"metadata":{}}}

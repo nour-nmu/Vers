@@ -1,0 +1,1 @@
+[{"target":"https://example.com","plugins":{"HTTPServer":{"string":["nginx/1.18.0"]},"X-Powered-By":{"string":["PHP/8.1.2"]},"WordPress":{"version":["6.4.2"],"string":["WordPress"]},"jQuery":{"version":["3.6.0"]},"HSTS":{"string":["max-age=31536000"]},"Country":{"string":["US"]}}}]

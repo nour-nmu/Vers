@@ -1,0 +1,1 @@
+{"version":{"number":"6.4.2","confidence":100},"plugins":{"akismet":{"version":{"number":"4.1.2"},"vulnerabilities":[{"title":"Akismet XSS","references":{"cve":["CVE-2024-0001"]}}]}},"themes":{"twentytwenty":{"version":{"number":"1.0"},"vulnerabilities":[]}}}

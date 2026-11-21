@@ -1,0 +1,485 @@
+#!/usr/bin/env bash
+# End-to-end tests for vers. External tools are replaced with fixtures, so no
+# network traffic or real scanning is performed.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TESTS_DIR="$ROOT/tests"
+FIX="$TESTS_DIR/fixtures"
+TEST_ROOT="$(mktemp -d /tmp/vers-tests.XXXXXX)" || { echo "failed to create test root" >&2; exit 1; }
+BIN="$TEST_ROOT/bin"
+mkdir -p "$BIN"
+
+# Build a fake tool directory. Symlink names select the tool in fake-tool.
+for t in amass httpx wappy whatweb retire testssl.sh testssl nuclei nmap \
+         wpscan droopescan cmsmap joomscan joomscan.pl curl; do
+  ln -sf "$TESTS_DIR/fakebin/fake-tool" "$BIN/$t"
+done
+chmod +x "$TESTS_DIR/fakebin/fake-tool"
+export PATH="$BIN:$PATH"
+export VERS_FIXTURES="$FIX"
+
+# shellcheck source=/dev/null
+source "$ROOT/vers"
+
+# Never run the real wafw00f or timeout wrapper during tests.
+have_cmd() {
+  case "$1" in
+    timeout|wafw00f) return 1 ;;
+  esac
+  command -v "$1" >/dev/null 2>&1
+}
+
+PASS=0
+FAIL=0
+CURRENT=""
+
+pass() { ((PASS++)) || true; printf '  ok   %s\n' "$*"; }
+fail() { ((FAIL++)) || true; printf '  FAIL %s\n' "$*"; }
+
+assert_eq() {
+  local expected="$1" actual="$2" msg="$3"
+  if [[ "$expected" == "$actual" ]]; then
+    pass "$msg"
+  else
+    fail "$msg (expected [$expected], got [$actual])"
+  fi
+}
+
+assert_true() {
+  local msg="$1"; shift
+  if "$@"; then pass "$msg"; else fail "$msg"; fi
+}
+
+assert_contains() {
+  local haystack="$1" needle="$2" msg="$3"
+  if [[ "$haystack" == *"$needle"* ]]; then
+    pass "$msg"
+  else
+    fail "$msg (missing [$needle] in [$haystack])"
+  fi
+}
+
+assert_jq_file() {
+  local expr="$1" file="$2" msg="$3"
+  if jq -e "$expr" "$file" >/dev/null 2>&1; then
+    pass "$msg"
+  else
+    fail "$msg (jq: $expr on $file)"
+  fi
+}
+
+assert_jq_jsonl() {
+  local expr="$1" file="$2" msg="$3"
+  if jq -s -e "$expr" "$file" >/dev/null 2>&1; then
+    pass "$msg"
+  else
+    fail "$msg (jq -s: $expr on $file)"
+  fi
+}
+
+reset_findings() {
+  FINDINGS_CATEGORY=(); FINDINGS_VERSION=(); FINDINGS_SOURCES=()
+  FINDINGS_STAGE=(); FINDINGS_VULN=(); FINDINGS_CONFLICT=()
+  FINDINGS_CONFLICT_DETAIL=(); FINDINGS_CONFIDENCE=(); FINDINGS_RANGE=()
+  FINDINGS_PRIMARY_SOURCE=(); FINDINGS_VERSION_CONFIDENCE=()
+  FINDINGS_DETECTION_CONFIDENCE=(); FINDINGS_VENDOR=(); FINDINGS_PRODUCT=()
+  FINDINGS_CPE_TYPE=(); FINDINGS_CPE_VENDOR=(); FINDINGS_CPE_PRODUCT=()
+  FINDINGS_CPE23=(); FINDINGS_CPE_READY=(); FINDINGS_CPE_REASON=()
+  FINDINGS_ECOSYSTEM=(); FINDINGS_PACKAGE=(); FINDINGS_CONFLICT_VERSIONS=()
+  FINDINGS_VERSIONS_SEEN=(); FINDINGS_EVIDENCE_JSON=(); FINDINGS_VULN_COUNT=()
+  FINDINGS_VULN_IDS=(); FINDINGS_VULN_DETAIL=()
+  RETIRE_IMPORTED=0; CMSMAP_RAN=0; WAF_DETECTED=0; WAF_EVIDENCE=""
+  STARTED_AT=""; FINISHED_AT=""; SHOW_UNRESOLVED=0
+}
+
+setup_env() {
+  reset_findings
+  TEST_TMP="$(mktemp -d "$TEST_ROOT/case.XXXXXX")" || { echo "failed to create test case dir" >&2; exit 1; }
+  ARTIFACTS_DIR="$TEST_TMP/artifacts"
+  mkdir -p "$ARTIFACTS_DIR"
+  VERS_TMPDIR="$TEST_TMP"
+
+  FINDINGS_TSV="$ARTIFACTS_DIR/findings.tsv"
+  FINDINGS_JSONL="$ARTIFACTS_DIR/findings.jsonl"
+  VULN_JSONL="$ARTIFACTS_DIR/vulnerabilities.jsonl"
+  CVE_READY_FILE="$ARTIFACTS_DIR/cve-ready.json"
+  OUTPUT_FILE=""
+  printf '# category\ttechnology\tversion\tsource\tstage\tversion_type\tversion_confidence\tdetection_confidence\tcpe_ready\n' > "$FINDINGS_TSV"
+  : > "$FINDINGS_JSONL"
+  : > "$VULN_JSONL"
+
+  HTTPX_JSON="$TEST_TMP/httpx.json"; : > "$HTTPX_JSON"
+  HTTPX_HEADERS="$TEST_TMP/httpx.headers"; : > "$HTTPX_HEADERS"
+  JS_DIR="$TEST_TMP/js"; mkdir -p "$JS_DIR"
+  AMASS_RAW_FILE="$TEST_TMP/amass.txt"; : > "$AMASS_RAW_FILE"
+  DISCOVERED_HOSTS_FILE="$TEST_TMP/subdomains.txt"; : > "$DISCOVERED_HOSTS_FILE"
+  DISCOVERED_URLS_FILE="$TEST_TMP/urls.txt"; : > "$DISCOVERED_URLS_FILE"
+  LIVE_URLS_FILE="$TEST_TMP/live-urls.txt"; printf 'https://example.com\n' > "$LIVE_URLS_FILE"
+  WAPPY_JSONL="$TEST_TMP/wappy.jsonl"; : > "$WAPPY_JSONL"
+  NUCLEI_JSONL="$TEST_TMP/nuclei.jsonl"; : > "$NUCLEI_JSONL"
+  RETIRE_SCRIPTS_FILE="$TEST_TMP/retire-scripts.txt"; : > "$RETIRE_SCRIPTS_FILE"
+  RETIRE_RESULTS_FILE="$TEST_TMP/retire-results.tsv"
+  printf '# component\tversion\tvulnerabilities\tfile\tids\tseverity\n' > "$RETIRE_RESULTS_FILE"
+  RETIRE_MAP_FILE="$TEST_TMP/retire-map.tsv"; : > "$RETIRE_MAP_FILE"
+  RETIRE_JSON="$TEST_TMP/retire.json"; : > "$RETIRE_JSON"
+  FINGERPRINTS_DB="$TEST_TMP/fingerprints.db"; : > "$FINGERPRINTS_DB"
+
+  TARGET_URL="https://example.com"
+  TARGET_HOST="example.com"
+  TARGET_ORIGIN="https://example.com"
+  TARGET_SCHEME="https"
+  TARGET_PORT="443"
+  MODE="standard"
+  TIMEOUT_SECS=5
+  DELAY_SECS=0
+  NO_NMAP=0
+  FORCE_NMAP=0
+  SKIP_CMS=0
+  CMS_ONLY=0
+  FORCE_INTRUSIVE=0
+  I_HAVE_PERMISSION=1
+  WAPPY_MIN_CONFIDENCE=50
+  RETIRE_MAX_SCRIPTS=10
+}
+
+banner() { CURRENT="$1"; printf '\n== %s ==\n' "$1"; }
+
+# ---------------------------------------------------------------------------
+banner "version helpers"
+setup_env
+assert_eq "Exact" "$(version_type_of 1.2.3)" "dotted version is Exact"
+assert_eq "Exact" "$(version_type_of 1.2.3-rc1)" "prerelease version is Exact"
+assert_eq "Major" "$(version_type_of 8)" "single component is Major"
+assert_eq "Range" "$(version_type_of '7.50-7.59')" "hyphen range is Range"
+assert_eq "Range" "$(version_type_of '7.50,7.59')" "comma range is Range"
+assert_eq "Unknown" "$(version_type_of 'DENY')" "header value is Unknown"
+assert_eq "1.2.3" "$(normalize_version 'v1.2.3')" "leading v stripped"
+assert_eq "1.2.3" "$(normalize_version '1.2.3 (Ubuntu)')" "distro suffix stripped"
+assert_eq "" "$(normalize_version 'DENY')" "DENY rejected as version"
+assert_eq "" "$(normalize_version 'max-age=2592000')" "header assignment rejected"
+assert_eq "jQuery" "$(normalize_tech 'jquery.min.js')" "asset suffix normalized"
+assert_eq "Bootstrap" "$(normalize_tech 'bootstrap.min.css')" "css asset normalized"
+assert_eq "WP plugin akismet" "$(normalize_tech 'WP plugin akismet')" "plugin name preserved"
+assert_true "HSTS is noise" is_noise_technology "HSTS"
+assert_true "X-Frame-Options is noise" is_noise_technology "X-Frame-Options"
+if is_noise_technology "AWS ELB"; then fail "AWS ELB must not be noise"; else pass "AWS ELB is a technology"; fi
+
+# ---------------------------------------------------------------------------
+banner "record_finding merge, confidence, conflicts"
+setup_env
+record_finding "Web Server" "nginx" "1.18" "httpx" "probing"
+record_finding "Web Server" "Nginx" "1.18.0" "whatweb" "deep"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "more specific version wins"
+assert_eq "Exact" "${FINDINGS_CONFIDENCE[Nginx]}" "version type is Exact"
+assert_eq "1" "${FINDINGS_CPE_READY[Nginx]}" "exact version with CPE mapping is ready"
+assert_eq "httpx, whatweb" "${FINDINGS_SOURCES[Nginx]}" "both sources retained"
+record_finding "Web Server" "nginx" "1.18.0" "httpx" "probing"
+assert_eq "httpx, whatweb" "${FINDINGS_SOURCES[Nginx]}" "duplicate source not repeated"
+
+record_finding "Web Server" "Apache" "2.4.49" "nmap" "deep"
+record_finding "Web Server" "Apache" "2.4.50" "whatweb" "deep"
+assert_eq "1" "${FINDINGS_CONFLICT[Apache]}" "incompatible exact versions conflict"
+assert_eq "0" "${FINDINGS_CPE_READY[Apache]}" "conflicting version is not CPE-ready"
+assert_eq "2.4.49|2.4.50" "${FINDINGS_VERSIONS_SEEN[Apache]}" "all observed versions retained"
+assert_eq "2.4.49|2.4.50" "${FINDINGS_CONFLICT_VERSIONS[Apache]}" "conflict versions recorded"
+record_finding "Web Server" "Apache" "2.4.51" "whatweb" "deep"
+assert_eq "2.4.49|2.4.50|2.4.51" "${FINDINGS_CONFLICT_VERSIONS[Apache]}" "conflict versions stay in sync"
+assert_eq "1" "${FINDINGS_CONFLICT[Apache]}" "conflict remains explicit"
+
+record_finding "Language / Runtime" "PHP" "8" "nmap" "deep"
+record_finding "Language / Runtime" "PHP" "8.1.2" "httpx" "probing"
+assert_eq "8.1.2" "${FINDINGS_VERSION[PHP]}" "major version refined to exact"
+assert_eq "0" "${FINDINGS_CONFLICT[PHP]:-0}" "compatible major is not a conflict"
+assert_eq "1" "${FINDINGS_CPE_READY[PHP]}" "compatible exact version is CPE-ready"
+
+record_finding "CMS" "WordPress" "6.0-6.4" "droopescan" "deep" "Range"
+record_finding "CMS" "WordPress" "6.4.2" "wpscan" "deep"
+assert_eq "6.4.2" "${FINDINGS_VERSION[WordPress]}" "exact version inside range wins"
+assert_eq "0" "${FINDINGS_CONFLICT[WordPress]:-0}" "version inside range is not a conflict"
+
+setup_env
+record_finding "CMS" "WordPress" "6.4.2" "wpscan" "deep" "Exact" "" "" "" "" "low"
+assert_eq "low" "${FINDINGS_VERSION_CONFIDENCE[WordPress]}" "low version confidence override applied"
+assert_eq "0" "${FINDINGS_CPE_READY[WordPress]}" "low-confidence version is not CPE-ready"
+
+setup_env
+record_finding "Technology" "HSTS" "" "wappy" "probing"
+assert_eq "" "${FINDINGS_VERSION[HSTS]:-}" "noise technology filtered"
+record_finding "Web Server" "IIS" "DENY" "whatweb" "probing"
+assert_eq "Unknown" "${FINDINGS_VERSION[IIS]}" "invalid version becomes Unknown"
+assert_eq "0" "${FINDINGS_CPE_READY[IIS]}" "unknown version is not CPE-ready"
+
+# ---------------------------------------------------------------------------
+banner "httpx fixture"
+setup_env
+cp "$FIX/httpx.jsonl" "$HTTPX_JSON"
+stage_probing_httpx >/dev/null 2>&1
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "httpx Server header parsed"
+assert_eq "8.1.2" "${FINDINGS_VERSION[PHP]}" "httpx technology string parsed"
+assert_eq "3.6.0" "${FINDINGS_VERSION[jQuery]}" "httpx jQuery parsed"
+assert_eq "1" "${FINDINGS_CPE_READY[Nginx]}" "httpx exact version CPE-ready"
+assert_contains "$(cat "$LIVE_URLS_FILE")" "https://example.com" "httpx live URL stored"
+
+# ---------------------------------------------------------------------------
+banner "wappy fixture"
+setup_env
+stage_probing_wappy >/dev/null 2>&1
+assert_eq "3.6.0" "${FINDINGS_VERSION[jQuery]}" "wappy version parsed"
+assert_eq "1.3" "${FINDINGS_VERSION[TLS]}" "wappy TLS version parsed"
+assert_eq "Unknown" "${FINDINGS_VERSION[Cloudflare]}" "wappy server token has no version"
+assert_eq "Unknown" "${FINDINGS_VERSION[Tailwind CSS]}" "wappy name-only technology retained"
+assert_eq "" "${FINDINGS_VERSION[HSTS]:-}" "wappy HSTS header filtered"
+
+# ---------------------------------------------------------------------------
+banner "whatweb fixture"
+setup_env
+stage_probing_whatweb >/dev/null 2>&1
+assert_eq "6.4.2" "${FINDINGS_VERSION[WordPress]}" "whatweb WordPress version parsed"
+assert_eq "3.6.0" "${FINDINGS_VERSION[jQuery]}" "whatweb jQuery version parsed"
+assert_eq "8.1.2" "${FINDINGS_VERSION[PHP]}" "whatweb X-Powered-By banner parsed"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "whatweb HTTPServer banner parsed"
+assert_eq "" "${FINDINGS_VERSION[HSTS]:-}" "whatweb HSTS filtered"
+
+# ---------------------------------------------------------------------------
+banner "retire fixture"
+setup_env
+stage_probing_retire >/dev/null 2>&1
+assert_eq "3.3.3" "${FINDINGS_VERSION[DOMPurify]}" "retire component version parsed"
+assert_eq "20.3.27" "${FINDINGS_VERSION[@angular/core]}" "retire scoped package parsed"
+assert_eq "2" "${FINDINGS_VULN_COUNT[DOMPurify]:-0}" "retire vulnerability count retained"
+assert_eq "1" "${FINDINGS_VULN[DOMPurify]:-0}" "retire marks technology vulnerable"
+assert_jq_jsonl 'length == 2' "$VULN_JSONL" "vulnerability records are separate"
+assert_jq_jsonl '.[] | select(.technology == "DOMPurify") | .vulnerability_ids | index("CVE-2024-45801") != null' "$VULN_JSONL" "retire CVE id retained"
+
+# ---------------------------------------------------------------------------
+banner "testssl fixture"
+setup_env
+stage_probe_testssl >/dev/null 2>&1
+assert_eq "1.1.1k" "${FINDINGS_VERSION[OpenSSL]}" "testssl OpenSSL parsed"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "testssl HTTP_server parsed"
+assert_eq "2.4.49" "${FINDINGS_VERSION[Apache]}" "testssl banner parsed"
+
+# ---------------------------------------------------------------------------
+banner "nuclei fixture"
+setup_env
+stage_deep_nuclei >/dev/null 2>&1
+assert_eq "Unknown" "${FINDINGS_VERSION[WordPress]}" "nuclei tech-detect is name-only"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "nuclei nginx-version parsed"
+assert_eq "8.1.2" "${FINDINGS_VERSION[PHP]}" "nuclei php-detect parsed"
+assert_eq "4.2.0" "${FINDINGS_VERSION[Joomla]}" "nuclei metatag-cms parsed"
+assert_eq "" "${FINDINGS_VERSION[Apache]:-}" "nuclei CVE template is not a technology"
+assert_eq "" "${FINDINGS_VERSION[CVE-2024-9999]:-}" "nuclei CVE matcher is not a technology"
+
+# ---------------------------------------------------------------------------
+banner "nmap fixture"
+setup_env
+stage_deep_nmap >/dev/null 2>&1
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "nmap service version parsed"
+assert_eq "2.4.49" "${FINDINGS_VERSION[Apache]}" "nmap http-server-header parsed"
+
+# ---------------------------------------------------------------------------
+banner "nmap flags"
+setup_env
+FORCE_NMAP=1
+NO_NMAP=0
+MODE=deep
+TARGET_PORT=8443
+export VERS_FAKE_ARGLOG="$TEST_TMP/args.log"
+stage_deep_nmap >/dev/null 2>&1
+unset VERS_FAKE_ARGLOG
+nmap_args="$(grep '^nmap' "$TEST_TMP/args.log" 2>/dev/null | head -n1 || true)"
+assert_contains "$nmap_args" "-Pn" "nmap disables host discovery with -Pn"
+assert_contains "$nmap_args" "8443" "nmap includes the explicit target port"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "nmap still parses its fixture"
+
+# ---------------------------------------------------------------------------
+banner "operational isolation"
+setup_env
+sentinel="$TEST_ROOT/tmp-sentinel"
+mkdir -p "$sentinel"
+(
+  TMPDIR="$sentinel"
+  ARTIFACTS_DIR="$TEST_ROOT/ws-artifacts"
+  TARGET_HOST="example.com"
+  OUTPUT_FILE=""
+  setup_workspace >/dev/null 2>&1
+  [[ "$TMPDIR" == "$sentinel" ]] || exit 1
+  [[ -n "$VERS_TMPDIR" && "$VERS_TMPDIR" != "$TMPDIR" && -d "$VERS_TMPDIR" ]] || exit 2
+)
+assert_eq "0" "$?" "setup_workspace preserves TMPDIR and uses VERS_TMPDIR"
+
+(
+  MODE=passive
+  have_cmd() { case "$1" in httpx) return 1 ;; *) return 0 ;; esac; }
+  check_dependencies >/dev/null 2>&1
+)
+assert_eq "0" "$?" "passive mode does not require httpx"
+
+(
+  MODE=standard
+  have_cmd() { case "$1" in httpx) return 1 ;; *) return 0 ;; esac; }
+  check_dependencies >/dev/null 2>&1
+)
+assert_eq "1" "$?" "standard mode still requires httpx"
+
+# ---------------------------------------------------------------------------
+banner "wpscan fixture"
+setup_env
+stage_cms_wpscan >/dev/null 2>&1
+assert_eq "6.4.2" "${FINDINGS_VERSION[WordPress]}" "wpscan core version parsed"
+assert_eq "4.1.2" "${FINDINGS_VERSION[WP plugin akismet]}" "wpscan plugin version parsed"
+assert_eq "1.0" "${FINDINGS_VERSION[WP theme twentytwenty]}" "wpscan theme version parsed"
+assert_eq "1" "${FINDINGS_VULN[WP plugin akismet]:-0}" "wpscan plugin marked vulnerable"
+assert_jq_jsonl '.[] | select(.technology == "WP plugin akismet") | .vulnerability_ids | index("CVE-2024-0001") != null' "$VULN_JSONL" "wpscan CVE id retained"
+
+# ---------------------------------------------------------------------------
+banner "droopescan fixture"
+setup_env
+stage_cms_droopescan drupal >/dev/null 2>&1
+assert_eq "9.5.0-9.5.11" "${FINDINGS_VERSION[Drupal]}" "droopescan range parsed"
+assert_eq "Range" "${FINDINGS_CONFIDENCE[Drupal]}" "droopescan version type is Range"
+assert_eq "0" "${FINDINGS_CPE_READY[Drupal]}" "range is not CPE-ready"
+
+# ---------------------------------------------------------------------------
+banner "cmsmap fixture"
+setup_env
+stage_cms_cmsmap >/dev/null 2>&1
+assert_eq "6.4.2" "${FINDINGS_VERSION[WordPress]}" "cmsmap version parsed"
+assert_eq "4.1.2" "${FINDINGS_VERSION[WP plugin akismet]}" "cmsmap plugin version parsed"
+assert_eq "" "${FINDINGS_VERSION[Akismet]:-}" "cmsmap plugin name is normalized for dedup"
+assert_eq "1" "${FINDINGS_VULN[WordPress]:-0}" "cmsmap outdated marker retained"
+assert_eq "1" "${FINDINGS_VULN[WP plugin akismet]:-0}" "cmsmap plugin outdated marker retained"
+
+# ---------------------------------------------------------------------------
+banner "joomscan fixture"
+setup_env
+stage_cms_joomscan >/dev/null 2>&1
+assert_eq "4.2.0" "${FINDINGS_VERSION[Joomla]}" "joomscan version parsed"
+assert_eq "4.2.0" "${FINDINGS_VERSION[Joomla Com_content]}" "joomscan component parsed"
+
+# ---------------------------------------------------------------------------
+banner "fingerprints fixture"
+setup_env
+content='wordpress-6.4.2'
+hash="$(printf '%s' "$content" | sha256sum | awk '{print $1}')"
+printf 'sha256 %s /version.txt WordPress 6.4.2\n' "$hash" > "$FINGERPRINTS_DB"
+stage_deep_fingerprints >/dev/null 2>&1
+assert_eq "6.4.2" "${FINDINGS_VERSION[WordPress]}" "asset hash version parsed"
+assert_eq "1" "${FINDINGS_CPE_READY[WordPress]}" "hash match is CPE-ready"
+
+# ---------------------------------------------------------------------------
+banner "fallback fixture"
+setup_env
+_extract_versions_from_errors "$FIX/fallback.txt"
+assert_eq "2.4.49" "${FINDINGS_VERSION[Apache]}" "fallback Apache header parsed"
+assert_eq "8.1.2" "${FINDINGS_VERSION[PHP]}" "fallback PHP header parsed"
+assert_eq "1.1.1k" "${FINDINGS_VERSION[OpenSSL]}" "fallback OpenSSL body parsed"
+assert_eq "9.0.65" "${FINDINGS_VERSION[Tomcat]}" "fallback Tomcat body parsed"
+assert_eq "4.18.2" "${FINDINGS_VERSION[Express]}" "fallback Express body parsed"
+
+# ---------------------------------------------------------------------------
+banner "amass/CT fixture"
+setup_env
+stage_passive_amass >/dev/null 2>&1
+assert_eq "Unknown" "${FINDINGS_VERSION[Cloudflare]}" "CT issuer Cloudflare retained"
+assert_eq "Unknown" "${FINDINGS_VERSION[Apache]}" "CT leaked software retained as name-only"
+assert_contains "$(cat "$DISCOVERED_HOSTS_FILE")" "sub.example.com" "CT subdomain stored"
+
+# ---------------------------------------------------------------------------
+banner "malformed tool output"
+setup_env
+cp "$FIX/malformed/httpx-bad.jsonl" "$HTTPX_JSON"
+export VERS_FAKE_SKIP_WRITE=1
+stage_probing_httpx >/dev/null 2>&1
+unset VERS_FAKE_SKIP_WRITE
+assert_eq "0" "${#FINDINGS_VERSION[@]}" "malformed httpx output creates no findings"
+setup_env
+cp "$FIX/malformed/empty.txt" "$WAPPY_JSONL"
+export VERS_FAKE_SKIP_WRITE=1
+stage_probing_wappy >/dev/null 2>&1
+unset VERS_FAKE_SKIP_WRITE
+assert_eq "0" "${#FINDINGS_VERSION[@]}" "empty wappy output creates no findings"
+setup_env
+cp "$FIX/malformed/empty.txt" "$NUCLEI_JSONL"
+import_nuclei_results >/dev/null 2>&1
+assert_eq "0" "${#FINDINGS_VERSION[@]}" "empty nuclei output creates no findings"
+
+# ---------------------------------------------------------------------------
+banner "export schema and CVE readiness"
+setup_env
+record_finding "Web Server" "nginx" "1.18.0" "httpx" "probing"
+record_finding "Web Server" "Apache" "2.4.49" "nmap" "deep"
+record_finding "Web Server" "Apache" "2.4.50" "whatweb" "deep"
+record_finding "JavaScript" "React" "" "wappy" "probing"
+record_finding "Language / Runtime" "PHP" "8" "nmap" "deep"
+record_finding "CMS" "WordPress" "6.4.2" "wpscan" "deep" "Exact" "" "" "" "" "low"
+record_finding "JavaScript" "jQuery" "3.6.0" "retire" "probing"
+mark_vulnerable "jQuery" "retire" 1 "CVE-2020-11022" "https://example.com/a.js" "severity=medium"
+OUTPUT_FILE="$TEST_TMP/out.json"
+if export_results >/dev/null 2>&1; then
+  pass "export_results succeeds"
+else
+  fail "export_results succeeds"
+fi
+
+assert_jq_file '.schema_version == "1.0"' "$OUTPUT_FILE" "export schema version"
+assert_jq_file '.technologies | length == 6' "$OUTPUT_FILE" "all technologies exported"
+assert_jq_file '.summary.exact_versions == 4' "$OUTPUT_FILE" "exact count"
+assert_jq_file '.summary.major_versions == 1' "$OUTPUT_FILE" "major count"
+assert_jq_file '.summary.unknown_versions == 1' "$OUTPUT_FILE" "unknown count"
+assert_jq_file '.summary.conflicts == 1' "$OUTPUT_FILE" "conflict count"
+assert_jq_file '.summary.vulnerable == 1' "$OUTPUT_FILE" "vulnerable count"
+assert_jq_file '.summary.cve_ready == 2' "$OUTPUT_FILE" "cve-ready count"
+assert_jq_file '.cve_ready | length == 2' "$OUTPUT_FILE" "cve_ready array populated"
+assert_jq_file '.vulnerabilities | length == 1' "$OUTPUT_FILE" "vulnerabilities separate from technologies"
+assert_jq_file '.technologies[] | select(.technology == "React") | .has_version == false and .cpe.ready == false' "$OUTPUT_FILE" "unknown technology not CVE-ready"
+assert_jq_file '.technologies[] | select(.technology == "Apache") | .conflict == true and .cpe.ready == false' "$OUTPUT_FILE" "conflict blocks CVE readiness"
+assert_jq_file '.technologies[] | select(.technology == "WordPress") | .version_type == "Exact" and .version_confidence == "low" and .cpe.ready == false' "$OUTPUT_FILE" "low confidence blocks CVE readiness"
+assert_jq_file '.technologies[] | select(.technology == "PHP") | .version_type == "Major" and .cpe.ready == false' "$OUTPUT_FILE" "major version not CVE-ready"
+assert_jq_file '.count == 2 and ([.technologies[].technology] | index("Nginx") != null) and ([.technologies[].technology] | index("jQuery") != null)' "$CVE_READY_FILE" "cve-ready file contains only ready technologies"
+assert_jq_file '([.technologies[].technology] | index("Apache") == null)' "$CVE_READY_FILE" "conflicted technology excluded from cve-ready file"
+assert_jq_file '.schema_version == "1.0" and (.count == (.technologies | length))' "$CVE_READY_FILE" "cve-ready schema metadata"
+
+# Every exported technology must carry the normalized, evidence-backed shape.
+assert_jq_file '.technologies | length > 0 and all(
+  has("technology") and has("version") and has("version_type") and
+  has("version_confidence") and has("detection_confidence") and
+  has("sources") and has("evidence") and has("cpe") and has("conflict")
+)' "$OUTPUT_FILE" "technology schema fields present"
+assert_jq_file '.technologies | all(.version_confidence | IN("high","medium","low","none"))' "$OUTPUT_FILE" "version confidence vocabulary"
+assert_jq_file '.technologies | all(.version_type | IN("Exact","Major","Range","Unknown"))' "$OUTPUT_FILE" "version type vocabulary"
+assert_jq_file '.technologies | all(.cpe.ready == false or (.version_type == "Exact" and (.conflict | not)))' "$OUTPUT_FILE" "ready implies exact and conflict-free"
+assert_jq_jsonl 'length > 0 and all(has("schema_version") and has("technology") and has("version_type") and has("source") and has("evidence"))' "$FINDINGS_JSONL" "findings.jsonl events are schema-valid"
+assert_jq_jsonl 'length > 0 and all(has("technology") and has("vulnerability_ids"))' "$VULN_JSONL" "vulnerability events are schema-valid"
+
+# ---------------------------------------------------------------------------
+banner "export failure propagation"
+setup_env
+record_finding "Web Server" "nginx" "1.18.0" "httpx" "probing"
+OUTPUT_FILE="/proc/vers-test/out.json"
+if export_results >/dev/null 2>&1; then
+  fail "unwritable output path returns failure"
+else
+  pass "unwritable output path returns failure"
+fi
+
+setup_env
+record_finding "Web Server" "nginx" "1.18.0" "httpx" "probing"
+printf 'this is not json\n' > "$VULN_JSONL"
+OUTPUT_FILE="$TEST_TMP/out.json"
+if export_results >/dev/null 2>&1; then
+  fail "malformed vulnerability JSON returns failure"
+else
+  pass "malformed vulnerability JSON returns failure"
+fi
+
+# ---------------------------------------------------------------------------
+printf '\n============================================\n'
+printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
+if (( FAIL > 0 )); then
+  printf 'Temporary files kept at %s\n' "$TEST_ROOT"
+  exit 1
+fi
+[[ "${KEEP_TMP:-0}" == "1" ]] || rm -rf "$TEST_ROOT"
+exit 0

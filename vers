@@ -1,0 +1,3528 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Vers — Web Technology Fingerprinting & Patch Management Auditing Tool
+# =============================================================================
+# Orchestrates a cooperative passive → probing → targeted deep-dive pipeline
+# to identify exact versions of web technologies on an authorized target.
+#
+# Requires Bash 4+ (associative arrays). Use only on systems you own or have
+# written permission to test.
+# =============================================================================
+
+set -uo pipefail
+
+# ---------------------------------------------------------------------------
+# Globals
+# ---------------------------------------------------------------------------
+readonly SCRIPT_NAME="vers"
+readonly SCRIPT_VERSION="3.0.0"
+readonly SCHEMA_VERSION="1.0"
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FINGERPRINTS_DB="${FINGERPRINTS_DB:-${SCRIPT_DIR}/fingerprints.db}"
+
+TARGET_URL=""
+MODE="standard"          # passive | standard | deep
+OUTPUT_FILE=""
+ARTIFACTS_DIR=""
+TIMEOUT_SECS=30
+DELAY_SECS=0
+VERBOSE=0
+NO_NMAP=0
+FORCE_NMAP=0
+INCLUDE_DISCOVERED=0
+SKIP_CMS=0
+CMS_ONLY=0
+FORCE_INTRUSIVE=0
+I_HAVE_PERMISSION=0
+SHOW_UNRESOLVED=0
+WAPPY_MIN_CONFIDENCE=50
+RETIRE_MAX_SCRIPTS=200
+WPSCAN_TOKEN="${WPSCAN_API_TOKEN:-}"
+
+TARGET_HOST=""
+TARGET_PORT=""
+TARGET_ORIGIN=""
+TARGET_SCHEME="https"
+WAF_DETECTED=0
+WAF_EVIDENCE=""
+EFFECTIVE_DELAY=0
+CMSMAP_RAN=0
+RETIRE_IMPORTED=0
+RANDOM_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+VERS_TMPDIR=""
+FINDINGS_TSV=""
+FINDINGS_JSONL=""
+VULN_JSONL=""
+CVE_READY_FILE=""
+HTTPX_JSON=""
+HTTPX_HEADERS=""
+JS_DIR=""
+AMASS_RAW_FILE=""
+DISCOVERED_HOSTS_FILE=""
+DISCOVERED_URLS_FILE=""
+LIVE_URLS_FILE=""
+WAPPY_JSONL=""
+NUCLEI_JSONL=""
+RETIRE_SCRIPTS_FILE=""
+RETIRE_RESULTS_FILE=""
+RETIRE_MAP_FILE=""
+RETIRE_JSON=""
+STARTED_AT=""
+FINISHED_AT=""
+
+declare -A FINDINGS_CATEGORY=()
+declare -A FINDINGS_VERSION=()
+declare -A FINDINGS_SOURCES=()
+declare -A FINDINGS_STAGE=()
+declare -A FINDINGS_VULN=()
+declare -A FINDINGS_CONFLICT=()
+declare -A FINDINGS_CONFLICT_DETAIL=()
+# FINDINGS_CONFIDENCE is the version type: Exact | Major | Range | Unknown.
+# It is kept under this historical name for pipeline compatibility.
+declare -A FINDINGS_CONFIDENCE=()
+declare -A FINDINGS_RANGE=()        # original range string when type=Range
+declare -A FINDINGS_PRIMARY_SOURCE=()
+declare -A FINDINGS_VERSION_CONFIDENCE=()   # high | medium | low | none
+declare -A FINDINGS_DETECTION_CONFIDENCE=() # high | medium | low | none
+declare -A FINDINGS_VENDOR=()
+declare -A FINDINGS_PRODUCT=()
+declare -A FINDINGS_CPE_TYPE=()
+declare -A FINDINGS_CPE_VENDOR=()
+declare -A FINDINGS_CPE_PRODUCT=()
+declare -A FINDINGS_CPE23=()
+declare -A FINDINGS_CPE_READY=()
+declare -A FINDINGS_CPE_REASON=()
+declare -A FINDINGS_ECOSYSTEM=()
+declare -A FINDINGS_PACKAGE=()
+declare -A FINDINGS_CONFLICT_VERSIONS=()
+declare -A FINDINGS_VERSIONS_SEEN=()      # every distinct non-unknown version observed
+declare -A FINDINGS_EVIDENCE_JSON=()      # JSON array of evidence objects per technology
+declare -A FINDINGS_VULN_COUNT=()
+declare -A FINDINGS_VULN_IDS=()
+declare -A FINDINGS_VULN_DETAIL=()
+
+# Source quality is used for deterministic attribution and conflict resolution.
+# fingerprints.db is a byte-for-byte hash match, so it ranks alongside the most
+# authoritative CMS scanners.
+declare -A SOURCE_RANK=(
+  [wpscan]=100
+  [fingerprints]=100
+  [joomscan]=95
+  [droopescan]=90
+  [cmsmap]=85
+  [nmap]=80
+  [testssl]=80
+  [retire]=70
+  [wappy]=65
+  [whatweb]=60
+  [nuclei]=55
+  [httpx]=50
+  [vers]=35
+  [amass]=20
+)
+
+# Plugin registry — append a function name to add a tool.
+PASSIVE_STAGES=()
+PROBING_STAGES=()
+DEEP_STAGES=()
+
+# Core vs optional dependencies
+CORE_TOOLS=(jq curl httpx)
+OPTIONAL_TOOLS=(wappy whatweb retire nuclei nmap wafw00f nc timeout openssl amass testssl.sh testssl wpscan droopescan cmsmap joomscan)
+
+# ---------------------------------------------------------------------------
+# Colors (disabled when stdout is not a TTY or NO_COLOR is set)
+# ---------------------------------------------------------------------------
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_RED=$'\033[31m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+  C_BLUE=$'\033[34m'
+  C_CYAN=$'\033[36m'
+  C_WHITE=$'\033[37m'
+else
+  C_RESET="" C_BOLD="" C_DIM="" C_RED="" C_GREEN="" C_YELLOW=""
+  C_BLUE="" C_CYAN="" C_WHITE=""
+fi
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+_ts() { date +"%Y-%m-%d %H:%M:%S"; }
+
+log_info()    { printf "%s[%s]%s %s%s%s %s\n" "$C_CYAN" "$(_ts)" "$C_RESET" "$C_BOLD" "[INFO]" "$C_RESET" "$*" >&2; }
+log_warn()    { printf "%s[%s]%s %s%s%s %s\n" "$C_YELLOW" "$(_ts)" "$C_RESET" "$C_BOLD" "[WARN]" "$C_RESET" "$*" >&2; }
+log_err()     { printf "%s[%s]%s %s%s%s %s\n" "$C_RED" "$(_ts)" "$C_RESET" "$C_BOLD" "[ERROR]" "$C_RESET" "$*" >&2; }
+log_verbose() { (( VERBOSE )) && printf "%s[%s]%s %s%s%s %s\n" "$C_DIM" "$(_ts)" "$C_RESET" "$C_BOLD" "[DEBUG]" "$C_RESET" "$*" >&2; return 0; }
+log_ok()      { printf "%s[%s]%s %s%s%s %s\n" "$C_GREEN" "$(_ts)" "$C_RESET" "$C_BOLD" "[OK]" "$C_RESET" "$*" >&2; }
+log_stage()   { printf "\n%s%s━━ %s ━━%s\n" "$C_BOLD" "$C_BLUE" "$*" "$C_RESET" >&2; }
+
+die() { log_err "$*"; exit 1; }
+
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# Run a command with the configured per-tool timeout. Failures never abort
+# the pipeline; the caller inspects the return code.
+run_timed() {
+  local rc=0
+  if have_cmd timeout; then
+    # GNU timeout supports --foreground; BSD/macOS timeout may not.
+    if timeout --help 2>&1 | grep -q -- '--foreground'; then
+      timeout --foreground -k 5 "${TIMEOUT_SECS}s" "$@"
+      rc=$?
+    else
+      timeout "${TIMEOUT_SECS}s" "$@"
+      rc=$?
+    fi
+  else
+    "$@"
+    rc=$?
+  fi
+  if (( rc == 124 )); then
+    log_warn "Command timed out after ${TIMEOUT_SECS}s: $*"
+  fi
+  return "$rc"
+}
+
+stage_delay() {
+  local d="${EFFECTIVE_DELAY:-$DELAY_SECS}"
+  if (( d > 0 )); then
+    log_verbose "WAF-friendly delay: ${d}s"
+    sleep "$d"
+  fi
+}
+
+cms_timeout() {
+  local t="$TIMEOUT_SECS"
+  (( t < 120 )) && t=120
+  printf '%s' "$t"
+}
+
+version_type_rank() {
+  case "${1:-Unknown}" in
+    Exact) printf '4' ;;
+    Major) printf '3' ;;
+    Range) printf '2' ;;
+    *) printf '1' ;;
+  esac
+}
+
+confidence_level_rank() {
+  case "${1:-none}" in
+    high) printf '3' ;;
+    medium) printf '2' ;;
+    low) printf '1' ;;
+    *) printf '0' ;;
+  esac
+}
+
+confidence_level_name() {
+  case "${1:-0}" in
+    3) printf 'high' ;;
+    2) printf 'medium' ;;
+    1) printf 'low' ;;
+    *) printf 'none' ;;
+  esac
+}
+
+# Return the lower of two confidence levels (high > medium > low > none).
+min_confidence() {
+  local a b ar br
+  a="${1:-none}"
+  b="${2:-none}"
+  ar="$(confidence_level_rank "$a")"
+  br="$(confidence_level_rank "$b")"
+  if (( ar <= br )); then printf '%s' "$a"; else printf '%s' "$b"; fi
+}
+
+source_confidence_level() {
+  local rank
+  rank="$(source_rank "${1:-unknown}")"
+  if (( rank >= 80 )); then
+    printf 'high'
+  elif (( rank >= 50 )); then
+    printf 'medium'
+  else
+    printf 'low'
+  fi
+}
+
+# Version type classification:
+#   Exact  1.2.3, 1.2, 1.2.3-rc1, 1.2.3-1ubuntu1 (after normalization)
+#   Major  8
+#   Range  7.50-7.59, 7.50,7.59
+#   Unknown anything that is not a plausible version
+version_type_of() {
+  local v="${1:-}"
+  [[ -z "$v" || "$v" == "Unknown" || "$v" == "unknown" || "$v" == "null" ]] && { printf 'Unknown'; return 0; }
+
+  # Numeric range, including comma-separated ranges. A dotted left side with a
+  # single numeric right side is treated as a build/revision suffix, not a range.
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)*[[:space:]]*[-,][[:space:]]*[0-9]+(\.[0-9]+)*$ ]]; then
+    local left="${v%%[-,]*}" right="${v##*[-,]}"
+    if [[ "$left" == *.* && "$right" != *.* ]]; then
+      printf 'Exact'
+    else
+      printf 'Range'
+    fi
+    return 0
+  fi
+
+  # A single numeric component is a major version only.
+  if [[ "$v" =~ ^[0-9]+$ ]]; then
+    printf 'Major'
+    return 0
+  fi
+
+  # Exact dotted version with optional prerelease/patch suffix. A single
+  # letter suffix is valid too (OpenSSL 1.1.1k, 3.0.2a).
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+){1,4}([.-]?[a-z][a-z0-9]*)?$ ]]; then
+    printf 'Exact'
+    return 0
+  fi
+
+  printf 'Unknown'
+}
+
+# True when $1 is a strict dotted refinement of $2 (8.1.2 is a refinement of
+# 8.1; 8.10 is NOT a refinement of 8.1).
+version_is_refinement() {
+  local a="${1:-}" b="${2:-}"
+  [[ -z "$a" || -z "$b" || "$a" == "$b" ]] && return 1
+  [[ "$a" == "$b".* ]] && return 0
+  return 1
+}
+
+# True when an exact version is compatible with a major-only version.
+version_major_matches() {
+  local exact="${1:-}" major="${2:-}"
+  [[ -z "$exact" || -z "$major" ]] && return 1
+  [[ "$exact" == "$major" || "$exact" == "$major".* ]]
+}
+
+# Remove control characters and cap evidence text. This prevents terminal
+# escape injection and keeps TSV/JSON evidence bounded.
+sanitize_text() {
+  printf '%s' "${1:-}" \
+    | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
+    | cut -c1-1000
+}
+
+evidence_json() {
+  local type="${1:-unknown}" location="${2:-}" value="${3:-}" url="${4:-}"
+  jq -c -n \
+    --arg type "$type" \
+    --arg location "$(sanitize_text "$location")" \
+    --arg value "$(sanitize_text "$value")" \
+    --arg url "$(sanitize_text "$url")" \
+    '{type:$type, location:$location, value:$value, url:$url}'
+}
+
+# CPE readiness metadata. The mapping is deliberately conservative: only
+# application/library technologies with a known vendor and product can become
+# CVE-ready. OS and protocol versions are retained but not marked ready.
+tech_identity() {
+  local tech="${1:-}"
+  case "$tech" in
+    Apache)             printf 'apache|http_server|a|%s|%s' "" "" ;;
+    Nginx)              printf 'nginx|nginx|a|%s|%s' "" "" ;;
+    OpenResty)          printf 'openresty|openresty|a|%s|%s' "" "" ;;
+    LiteSpeed)          printf 'litespeedtech|litespeed_web_server|a|%s|%s' "" "" ;;
+    IIS)                printf 'microsoft|internet_information_services|a|%s|%s' "" "" ;;
+    "Microsoft HTTPAPI") printf 'microsoft|httpapi|a|%s|%s' "" "" ;;
+    Caddy)              printf 'caddyserver|caddy|a|%s|%s' "" "" ;;
+    Tomcat)             printf 'apache|tomcat|a|%s|%s' "" "" ;;
+    PHP)                printf 'php|php|a|%s|%s' "" "" ;;
+    "ASP.NET")          printf 'microsoft|asp.net|a|%s|%s' "" "" ;;
+    "Node.js")          printf 'nodejs|node.js|a|npm|node' ;;
+    Express)            printf 'expressjs|express|a|npm|express' ;;
+    Java)               printf 'oracle|java|a|%s|%s' "" "" ;;
+    Python)             printf 'python|python|a|pypi|python' ;;
+    Ruby)               printf 'ruby|ruby|a|%s|%s' "" "" ;;
+    Perl)               printf 'perl|perl|a|%s|%s' "" "" ;;
+    OpenSSL)            printf 'openssl|openssl|a|%s|%s' "" "" ;;
+    jQuery)             printf 'jquery|jquery|a|npm|jquery' ;;
+    "jQuery UI")        printf 'jquery|jquery_ui|a|npm|jquery-ui' ;;
+    "jQuery Migrate")   printf 'jquery|jquery_migrate|a|npm|jquery-migrate' ;;
+    React)              printf 'facebook|react|a|npm|react' ;;
+    "Vue.js")           printf 'vuejs|vue|a|npm|vue' ;;
+    Angular)            printf 'google|angular|a|npm|@angular/core' ;;
+    Bootstrap)          printf 'getbootstrap|bootstrap|a|npm|bootstrap' ;;
+    Lodash)             printf 'lodash|lodash|a|npm|lodash' ;;
+    "Moment.js")        printf 'momentjs|moment|a|npm|moment' ;;
+    "Next.js")          printf 'vercel|next.js|a|npm|next' ;;
+    Nuxt)               printf 'nuxt|nuxt|a|npm|nuxt' ;;
+    "Tailwind CSS")     printf 'tailwindlabs|tailwindcss|a|npm|tailwindcss' ;;
+    WordPress)          printf 'wordpress|wordpress|a|%s|%s' "" "" ;;
+    Drupal)             printf 'drupal|drupal|a|%s|%s' "" "" ;;
+    Joomla)             printf 'joomla|joomla|a|%s|%s' "" "" ;;
+    Moodle)             printf 'moodle|moodle|a|%s|%s' "" "" ;;
+    SilverStripe)       printf 'silverstripe|silverstripe|a|%s|%s' "" "" ;;
+    Magento)            printf 'magento|magento|a|%s|%s' "" "" ;;
+    Shopify)            printf 'shopify|shopify|a|%s|%s' "" "" ;;
+    MySQL)              printf 'oracle|mysql|a|%s|%s' "" "" ;;
+    MariaDB)            printf 'mariadb|mariadb|a|%s|%s' "" "" ;;
+    PostgreSQL)         printf 'postgresql|postgresql|a|%s|%s' "" "" ;;
+    MongoDB)            printf 'mongodb|mongodb|a|%s|%s' "" "" ;;
+    Redis)              printf 'redis|redis|a|%s|%s' "" "" ;;
+    HAProxy)            printf 'haproxy|haproxy|a|%s|%s' "" "" ;;
+    F5)                 printf 'f5|big-ip|a|%s|%s' "" "" ;;
+    Cloudflare)         printf 'cloudflare|cloudflare|a|%s|%s' "" "" ;;
+    "Cloudflare Bot Management") printf 'cloudflare|bot_management|a|%s|%s' "" "" ;;
+    "AWS ELB")          printf 'amazon|elastic_load_balancing|a|%s|%s' "" "" ;;
+    Akamai)             printf 'akamai|akamai|a|%s|%s' "" "" ;;
+    Fastly)             printf 'fastly|fastly|a|%s|%s' "" "" ;;
+    Sucuri)             printf 'sucuri|sucuri|a|%s|%s' "" "" ;;
+    Netlify)            printf 'netlify|netlify|a|%s|%s' "" "" ;;
+    "Amazon CloudFront") printf 'amazon|cloudfront|a|%s|%s' "" "" ;;
+    "Adobe Experience Manager") printf 'adobe|experience_manager|a|%s|%s' "" "" ;;
+    "Google Analytics") printf 'google|analytics|a|%s|%s' "" "" ;;
+    "Google Tag Manager") printf 'google|tag_manager|a|%s|%s' "" "" ;;
+    "Font Awesome")     printf 'fontawesome|font_awesome|a|npm|@fortawesome/fontawesome-free' ;;
+    TLS)                printf 'ietf|tls|p|%s|%s' "" "" ;;
+    "HTTP/2")           printf 'ietf|http/2|p|%s|%s' "" "" ;;
+    "HTTP/3")           printf 'ietf|http/3|p|%s|%s' "" "" ;;
+    Ubuntu)             printf 'canonical|ubuntu|o|%s|%s' "" "" ;;
+    Debian)             printf 'debian|debian|o|%s|%s' "" "" ;;
+    CentOS)             printf 'centos|centos|o|%s|%s' "" "" ;;
+    "Amazon Linux")     printf 'amazon|amazon_linux|o|%s|%s' "" "" ;;
+    "Windows Server")   printf 'microsoft|windows_server|o|%s|%s' "" "" ;;
+    *)                  printf '||a||' ;;
+  esac
+}
+
+# Recompute CPE readiness after every version/conflict change.
+refresh_cpe_state() {
+  local tech="$1"
+  local vtype="${FINDINGS_CONFIDENCE[$tech]:-Unknown}"
+  local vconf="${FINDINGS_VERSION_CONFIDENCE[$tech]:-none}"
+  local conflict="${FINDINGS_CONFLICT[$tech]:-0}"
+  local vendor="${FINDINGS_VENDOR[$tech]:-}"
+  local product="${FINDINGS_PRODUCT[$tech]:-}"
+  local cpe_type="${FINDINGS_CPE_TYPE[$tech]:-a}"
+  local ver="${FINDINGS_VERSION[$tech]:-}"
+  local ready=0 reason="" cpe23=""
+
+  case "$vtype" in
+    Unknown) reason="no_version" ;;
+    Major)   reason="major_only" ;;
+    Range)   reason="range_not_exact" ;;
+    Exact)
+      if [[ "$vconf" != "high" && "$vconf" != "medium" ]]; then
+        reason="low_version_confidence"
+      elif (( conflict )); then
+        reason="conflicting_versions"
+      elif [[ -z "$vendor" || -z "$product" ]]; then
+        reason="no_cpe_mapping"
+      elif [[ "$cpe_type" != "a" ]]; then
+        reason="not_application_cpe"
+      elif [[ ! "$ver" =~ ^[0-9A-Za-z._-]+$ ]]; then
+        reason="unsafe_version_for_cpe"
+      else
+        ready=1
+        reason="exact_version_with_cpe_mapping"
+        cpe23="cpe:2.3:${cpe_type}:${vendor}:${product}:${ver}:*:*:*:*:*:*:*"
+      fi
+      ;;
+  esac
+
+  FINDINGS_CPE_READY[$tech]="$ready"
+  FINDINGS_CPE_REASON[$tech]="$reason"
+  FINDINGS_CPE23[$tech]="$cpe23"
+}
+
+# =============================================================================
+# usage()
+# =============================================================================
+usage() {
+  cat <<'EOF'
+Vers — Web Technology Fingerprinting & Patch Management Auditing Tool
+=====================================================================
+Identify EXACT versions of web technologies on an authorized target so
+security and operations teams can verify patch-management compliance.
+
+Vers orchestrates external tools as a cooperative pipeline:
+
+  PASSIVE  → amass intel / CT-log cert hints
+  PROBING  → httpx, Wappy, WhatWeb, Retire.js, testssl.sh
+  DEEP     → WhatWeb -a 3, nuclei, CMS router (WPScan/Droopescan/CMSmap/JoomScan),
+             static-file fingerprints, nmap (last, WAF-gated),
+             error-provocation (deep mode only)
+
+Version resolution loop: after each stage, technologies that already have an
+EXACT version are skipped. Name-only, Range, and Inferred results keep
+escalating until Exact is confirmed or the pipeline is exhausted.
+
+Reporting is version-first: by default the final table shows only technologies
+whose version was resolved (Exact or Range). Pass --show-unresolved to include
+name-only detections. The source column always shows at most two tools.
+
+USAGE
+  vers -u <url> [options]
+
+ARGUMENTS
+  -u, --url URL           Target URL or domain (required).
+                          Example: https://app.example.com  or  example.com
+  -m, --mode MODE         Scan intensity (default: standard)
+                            passive   Phase A only. No direct probing of the target.
+                            standard  Passive + probing + targeted deep-dive
+                                      (WhatWeb aggressive, nuclei, CMS scanners,
+                                      fingerprints, optional nmap).
+                                      Custom error-provocation is NOT run.
+                            deep      Everything in standard, plus the custom
+                                      fallback (error-provocation engine).
+                                      Requires --i-have-permission.
+  -o, --output FILE       Write results to FILE. Format is chosen by extension:
+                            *.json    machine-readable JSON
+                            *.txt     color-stripped table (any other suffix = txt)
+      --artifacts-dir DIR Directory for hand-off files (amass subdomains,
+                          live URLs, Wappy JSONL, Retire.js results).
+                          Default: <output-base>.artifacts/ or
+                          ./vers-artifacts/<host>/
+  -t, --timeout SECONDS   Per-tool timeout (default: 30)
+  -v                      Verbose / debug logging
+  -h, --help              Show this manual
+      --show-unresolved   Include technologies without a resolved version in
+                          the final table/report (hidden by default)
+      --wappy-min-confidence N
+                          Wappy detection confidence floor, 1-100 (default: 50)
+      --retire-max-scripts N
+                          Maximum JavaScript files fetched for Retire.js
+                          (default: 200)
+      --no-nmap           Skip the nmap service-detection stage
+      --force-nmap        Run nmap even if a WAF/IDS fingerprint is detected
+                          (skips the interactive confirmation prompt)
+      --delay SECONDS     Sleep between requests and stages (WAF-friendly)
+      --include-discovered
+                          Promote in-scope hosts found by amass into the live
+                          URL list (otherwise prompts, or skips if non-TTY).
+      --wpscan-token TOK  WPScan API token (or env WPSCAN_API_TOKEN)
+      --skip-cms          Do not run CMS scanners
+      --cms-only          After passive+probing, run only the CMS router +
+                          fingerprint fallback (skip nuclei/nmap/error engine)
+      --force-intrusive   Allow CMS plugin/theme/user enumeration when a WAF
+                          is detected (still never brute-forces passwords)
+      --i-have-permission Explicit authorization acknowledgement (required
+                          for --mode deep)
+
+MODES (what actually runs)
+  passive    amass intel + CT-log hints
+  standard   passive + httpx, Wappy, WhatWeb, Retire.js, testssl.sh,
+             then unresolved follow-up: WhatWeb -a 3, nuclei, CMS scanners
+             (if a CMS is detected), fingerprints.db, nmap (WAF-gated)
+  deep       standard + custom error-provocation fallback (curl/nc).
+             Requires --i-have-permission.
+
+EXAMPLES
+  # Standard compliance check (authorized host)
+  vers -u https://intranet.example.com
+
+  # Passive OSINT-only profile
+  vers --url example.com --mode passive -o example-passive.json
+
+  # Deep audit with throttling, skip nmap, save JSON
+  vers -u https://app.example.com -m deep --i-have-permission \
+       --delay 2 --no-nmap -o audit.json -v
+
+  # Force nmap after WAF warning (you have a change window)
+  vers -u https://app.example.com --force-nmap -t 45
+
+  # Include amass-discovered in-scope hosts; WPScan with API token
+  vers -u https://blog.example.com --include-discovered \
+       --wpscan-token "$WPSCAN_API_TOKEN"
+
+  # CMS deep-dive only (still runs passive + probing for detection)
+  vers -u https://cms.example.com --cms-only --force-intrusive
+
+  # Persistent hand-off files for a large domain
+  vers -u https://example.com -o report.json --artifacts-dir ./example-artifacts
+
+ARTIFACTS
+  Every run writes reusable hand-off files:
+    amass-raw.txt          raw amass/CT output
+    subdomains.txt         deduplicated, in-scope subdomains
+    live-urls.txt          URLs that responded to httpx
+    wappy.jsonl            Wappy detections (one JSON object per URL)
+    nuclei.jsonl           nuclei findings (JSONL)
+    retire-scripts.txt     JavaScript URLs sent to Retire.js
+    retire-map.tsv         local JS file -> original URL mapping
+    retire-results.tsv     Retire.js component/version/vulnerability rows
+    findings.tsv           raw normalized findings (with confidence columns)
+    findings.jsonl         one immutable normalized detection event per line
+    vulnerabilities.jsonl  vulnerability observations, separate from fingerprints
+    cve-ready.json         technologies that passed conservative CPE checks
+
+PLUGIN INTERFACE
+  Each tool is a function with a stable signature:
+
+      stage_<phase>_<toolname>()
+
+  Register it by appending the function name to one of:
+
+      PASSIVE_STAGES  PROBING_STAGES  DEEP_STAGES
+
+  Stages record findings with:
+
+      record_finding "<category>" "<technology>" "<version>" "<source_tool>" "<stage>"
+
+  Standardized record:  category|technology|version|source_tool
+
+  Optional tools that are not installed produce a warning and are skipped.
+  Missing CORE tools (jq, curl, httpx) abort the run with install hints.
+
+LEGAL / AUTHORIZATION NOTICE
+  Use only on systems you own or have written permission to test.
+  Unauthorized scanning, fingerprinting, or error provocation against
+  third-party systems may violate law and acceptable-use policy.
+  Vers is a patch-management and inventory aid, not an attack framework.
+  The operators of this tool are solely responsible for authorization,
+  rate limits, and rules of engagement.
+
+ENVIRONMENT
+  WPSCAN_API_TOKEN    WPScan vulnerability API token. Optional.
+  FINGERPRINTS_DB     Override path to fingerprints.db. Optional.
+  NO_COLOR            Set to any value to disable ANSI colors.
+
+EXIT CODES
+  0  Completed (findings may still be unresolved)
+  1  Usage error, failed validation, or missing core dependency
+  2  Interrupted
+EOF
+}
+
+# =============================================================================
+# Argument parsing (getopts + long options)
+# =============================================================================
+parse_args() {
+  # Translate long options into getopts-friendly shorts, then parse with getopts.
+  local args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --url)          args+=(-u "${2:?--url requires an argument}"); shift 2 ;;
+      --url=*)        args+=(-u "${1#*=}"); shift ;;
+      --mode)         args+=(-m "${2:?--mode requires an argument}"); shift 2 ;;
+      --mode=*)       args+=(-m "${1#*=}"); shift ;;
+      --output)       args+=(-o "${2:?--output requires an argument}"); shift 2 ;;
+      --output=*)     args+=(-o "${1#*=}"); shift ;;
+      --artifacts-dir)
+        ARTIFACTS_DIR="${2:?--artifacts-dir requires an argument}"
+        shift 2
+        ;;
+      --artifacts-dir=*)
+        ARTIFACTS_DIR="${1#*=}"
+        shift
+        ;;
+      --timeout)      args+=(-t "${2:?--timeout requires an argument}"); shift 2 ;;
+      --timeout=*)    args+=(-t "${1#*=}"); shift ;;
+      --help)         args+=(-h); shift ;;
+      --no-nmap)      NO_NMAP=1; shift ;;
+      --force-nmap)   FORCE_NMAP=1; shift ;;
+      --include-discovered) INCLUDE_DISCOVERED=1; shift ;;
+      --skip-cms)     SKIP_CMS=1; shift ;;
+      --cms-only)     CMS_ONLY=1; shift ;;
+      --force-intrusive) FORCE_INTRUSIVE=1; shift ;;
+      --i-have-permission) I_HAVE_PERMISSION=1; shift ;;
+      --show-unresolved) SHOW_UNRESOLVED=1; shift ;;
+      --wappy-min-confidence)
+        WAPPY_MIN_CONFIDENCE="${2:?--wappy-min-confidence requires an argument}"
+        shift 2
+        ;;
+      --wappy-min-confidence=*)
+        WAPPY_MIN_CONFIDENCE="${1#*=}"
+        shift
+        ;;
+      --retire-max-scripts)
+        RETIRE_MAX_SCRIPTS="${2:?--retire-max-scripts requires an argument}"
+        shift 2
+        ;;
+      --retire-max-scripts=*)
+        RETIRE_MAX_SCRIPTS="${1#*=}"
+        shift
+        ;;
+      --wpscan-token)
+        WPSCAN_TOKEN="${2:?--wpscan-token requires an argument}"
+        shift 2
+        ;;
+      --wpscan-token=*)
+        WPSCAN_TOKEN="${1#*=}"
+        shift
+        ;;
+      --delay)
+        DELAY_SECS="${2:?--delay requires an argument}"
+        [[ "$DELAY_SECS" =~ ^[0-9]+$ ]] || die "--delay requires a non-negative integer"
+        shift 2
+        ;;
+      --delay=*)
+        DELAY_SECS="${1#*=}"
+        [[ "$DELAY_SECS" =~ ^[0-9]+$ ]] || die "--delay requires a non-negative integer"
+        shift
+        ;;
+      --)
+        shift
+        args+=("$@")
+        break
+        ;;
+      --*)
+        die "Unknown option: $1  (try --help)"
+        ;;
+      -)
+        die "Unexpected argument: -"
+        ;;
+      -*|*)
+        # Short flags and their values go to getopts unchanged.
+        args+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  local OPTIND=1
+  local opt
+  if (( ${#args[@]} > 0 )); then
+    set -- "${args[@]}"
+  else
+    set --
+  fi
+  while getopts ":u:m:o:t:vh" opt; do
+    case "$opt" in
+      u) TARGET_URL="$OPTARG" ;;
+      m) MODE="$OPTARG" ;;
+      o) OUTPUT_FILE="$OPTARG" ;;
+      t) TIMEOUT_SECS="$OPTARG" ;;
+      v) VERBOSE=1 ;;
+      h) usage; exit 0 ;;
+      :) die "Option -$OPTARG requires an argument" ;;
+      \?) die "Unknown option: -$OPTARG  (try --help)" ;;
+    esac
+  done
+  shift $((OPTIND - 1))
+  (( $# == 0 )) || die "Unexpected argument: $1  (try --help)"
+
+  [[ -n "$TARGET_URL" ]] || { usage >&2; die "Missing required argument: -u / --url"; }
+  [[ "$TIMEOUT_SECS" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a positive integer"
+  [[ "$WAPPY_MIN_CONFIDENCE" =~ ^[1-9][0-9]?$|^100$ ]] || die "--wappy-min-confidence must be between 1 and 100"
+  [[ "$RETIRE_MAX_SCRIPTS" =~ ^[1-9][0-9]*$ ]] || die "--retire-max-scripts must be a positive integer"
+  case "$MODE" in
+    passive|standard|deep) ;;
+    *) die "Invalid mode '$MODE' (expected: passive | standard | deep)" ;;
+  esac
+  if [[ "$MODE" == "deep" && "$I_HAVE_PERMISSION" -ne 1 ]]; then
+    die "deep mode requires --i-have-permission (use only on systems you are authorized to test)"
+  fi
+  [[ -n "$WPSCAN_TOKEN" ]] && WPSCAN_API_TOKEN="$WPSCAN_TOKEN"
+  EFFECTIVE_DELAY="$DELAY_SECS"
+}
+
+# =============================================================================
+# Validation
+# =============================================================================
+validate_target() {
+  local raw="$TARGET_URL"
+  raw="${raw%%/}"
+  # Accept bare domains and add https://
+  if [[ ! "$raw" =~ ^https?:// ]]; then
+    raw="https://${raw}"
+  fi
+  if [[ ! "$raw" =~ ^https?://[A-Za-z0-9._~-]+(\:[0-9]+)?(/.*)?$ ]]; then
+    die "URL is not well-formed: $TARGET_URL"
+  fi
+  TARGET_URL="$raw"
+  TARGET_SCHEME="${TARGET_URL%%://*}"
+  local rest="${TARGET_URL#*://}"
+  local authority="${rest%%/*}"
+  TARGET_HOST="${authority%%:*}"
+  TARGET_PORT=""
+  [[ "$authority" == *:* ]] && TARGET_PORT="${authority##*:}"
+  TARGET_ORIGIN="${TARGET_SCHEME}://${authority}"
+  [[ -n "$TARGET_HOST" ]] || die "Could not extract hostname from $TARGET_URL"
+  log_info "Target : $TARGET_URL"
+  log_info "Host   : $TARGET_HOST"
+  log_info "Mode   : $MODE"
+}
+
+check_dependencies() {
+  local missing_core=()
+  local tool
+  # httpx is only needed for live probing; passive mode does not use it.
+  local required=(jq curl)
+  [[ "$MODE" != "passive" ]] && required+=(httpx)
+  for tool in "${required[@]}"; do
+    if ! have_cmd "$tool"; then
+      missing_core+=("$tool")
+    fi
+  done
+  if (( ${#missing_core[@]} > 0 )); then
+    log_err "Missing CORE dependencies: ${missing_core[*]}"
+    cat >&2 <<'HINTS'
+
+Install hints (Debian/Ubuntu):
+  sudo apt-get update
+  sudo apt-get install -y jq curl
+  # httpx (ProjectDiscovery)
+  go install github.com/projectdiscovery/httpx/cmd/httpx@latest
+
+Install hints (macOS):
+  brew install jq curl
+  brew install projectdiscovery/tap/httpx
+
+HINTS
+    exit 1
+  fi
+  log_verbose "Core tools present: ${required[*]}"
+
+  # Optional tools are never fatal, but it is useful to know which stages will
+  # be skipped. Deduplicate because some tools have several binary names.
+  local missing_opt=()
+  for tool in "${OPTIONAL_TOOLS[@]}"; do
+    have_cmd "$tool" || missing_opt+=("$tool")
+  done
+  if (( ${#missing_opt[@]} > 0 )); then
+    log_verbose "Optional tools not found: ${missing_opt[*]}"
+  fi
+}
+
+# =============================================================================
+# Cleanup / temp workspace
+# =============================================================================
+cleanup() {
+  local rc=$?
+  if [[ -n "${VERS_TMPDIR:-}" && -d "${VERS_TMPDIR:-}" ]]; then
+    rm -rf "$VERS_TMPDIR"
+  fi
+  return "$rc"
+}
+
+on_interrupt() {
+  log_warn "Interrupted — cleaning up"
+  cleanup
+  exit 2
+}
+
+setup_workspace() {
+  local tmpbase="${TMPDIR:-/tmp}"
+  VERS_TMPDIR="$(mktemp -d "$tmpbase/vers.XXXXXX")" \
+    || die "Unable to create a temporary directory under $tmpbase"
+
+  if [[ -z "$ARTIFACTS_DIR" ]]; then
+    if [[ -n "$OUTPUT_FILE" ]]; then
+      local base="${OUTPUT_FILE%.*}"
+      [[ "$base" == "$OUTPUT_FILE" ]] && base="$OUTPUT_FILE"
+      ARTIFACTS_DIR="${base}.artifacts"
+    else
+      ARTIFACTS_DIR="$PWD/vers-artifacts/${TARGET_HOST//[^A-Za-z0-9._-]/_}"
+    fi
+  fi
+  if ! mkdir -p "$ARTIFACTS_DIR" "$VERS_TMPDIR/js"; then
+    die "Unable to create workspace directories under $ARTIFACTS_DIR"
+  fi
+
+  FINDINGS_TSV="$ARTIFACTS_DIR/findings.tsv"
+  FINDINGS_JSONL="$ARTIFACTS_DIR/findings.jsonl"
+  VULN_JSONL="$ARTIFACTS_DIR/vulnerabilities.jsonl"
+  CVE_READY_FILE="$ARTIFACTS_DIR/cve-ready.json"
+  HTTPX_JSON="$VERS_TMPDIR/httpx.json"
+  HTTPX_HEADERS="$VERS_TMPDIR/httpx.headers"
+  JS_DIR="$VERS_TMPDIR/js"
+  AMASS_RAW_FILE="$ARTIFACTS_DIR/amass-raw.txt"
+  DISCOVERED_HOSTS_FILE="$ARTIFACTS_DIR/subdomains.txt"
+  DISCOVERED_URLS_FILE="$ARTIFACTS_DIR/discovered-urls.txt"
+  LIVE_URLS_FILE="$ARTIFACTS_DIR/live-urls.txt"
+  WAPPY_JSONL="$ARTIFACTS_DIR/wappy.jsonl"
+  NUCLEI_JSONL="$ARTIFACTS_DIR/nuclei.jsonl"
+  RETIRE_SCRIPTS_FILE="$ARTIFACTS_DIR/retire-scripts.txt"
+  RETIRE_RESULTS_FILE="$ARTIFACTS_DIR/retire-results.tsv"
+  RETIRE_MAP_FILE="$ARTIFACTS_DIR/retire-map.tsv"
+  RETIRE_JSON="$VERS_TMPDIR/retire.json"
+
+  printf '# category\ttechnology\tversion\tsource\tstage\tversion_type\tversion_confidence\tdetection_confidence\tcpe_ready\n' > "$FINDINGS_TSV"
+  : > "$FINDINGS_JSONL"
+  : > "$VULN_JSONL"
+  printf '{"schema_version":"%s","generated_at":null,"technologies":[]}\n' "$SCHEMA_VERSION" > "$CVE_READY_FILE"
+  STARTED_AT="$(date -u +%FT%TZ)"
+  : > "$AMASS_RAW_FILE"
+  : > "$DISCOVERED_HOSTS_FILE"
+  : > "$DISCOVERED_URLS_FILE"
+  : > "$LIVE_URLS_FILE"
+  : > "$WAPPY_JSONL"
+  : > "$NUCLEI_JSONL"
+  : > "$RETIRE_SCRIPTS_FILE"
+  : > "$RETIRE_MAP_FILE"
+  printf '# component\tversion\tvulnerabilities\tfile\tids\tseverity\n' > "$RETIRE_RESULTS_FILE"
+
+  trap cleanup EXIT
+  trap on_interrupt INT TERM
+  log_info "Artifacts: $ARTIFACTS_DIR"
+}
+
+# ---------------------------------------------------------------------------
+# File-based hand-off helpers (important for large domains)
+# ---------------------------------------------------------------------------
+append_live_url() {
+  local url="$1"
+  [[ -z "$url" ]] && return 0
+  grep -Fxq -- "$url" "$LIVE_URLS_FILE" 2>/dev/null && return 0
+  printf '%s\n' "$url" >> "$LIVE_URLS_FILE"
+}
+
+append_discovered_host() {
+  local host="$1"
+  [[ -z "$host" ]] && return 0
+  grep -Fxq -- "$host" "$DISCOVERED_HOSTS_FILE" 2>/dev/null && return 0
+  printf '%s\n' "$host" >> "$DISCOVERED_HOSTS_FILE"
+}
+
+live_url_count() {
+  [[ -f "$LIVE_URLS_FILE" ]] || { printf '0'; return 0; }
+  wc -l < "$LIVE_URLS_FILE" | tr -d ' '
+}
+
+first_live_url() {
+  local url=""
+  [[ -f "$LIVE_URLS_FILE" ]] && url="$(head -n 1 "$LIVE_URLS_FILE" 2>/dev/null || true)"
+  [[ -n "$url" ]] || url="$TARGET_URL"
+  printf '%s' "$url"
+}
+
+canonical_source() {
+  case "${1:-unknown}" in
+    amass-ct)            printf 'amass' ;;
+    fingerprints.db)     printf 'fingerprints' ;;
+    whatweb-aggressive)  printf 'whatweb' ;;
+    fallback-curl|meta-generator|readme.html|rss-generator|asset-ver)
+                         printf 'vers' ;;
+    *)                   printf '%s' "${1:-unknown}" ;;
+  esac
+}
+
+source_rank() {
+  local key
+  key="$(canonical_source "${1:-unknown}")"
+  printf '%s' "${SOURCE_RANK[$key]:-10}"
+}
+
+# Return the highest-value sources, deduplicated and limited to $2.
+top_sources() {
+  local tech="$1" limit="${2:-2}"
+  local srcs="${FINDINGS_SOURCES[$tech]:-}"
+  [[ -z "$srcs" ]] && return 0
+  printf '%s\n' "$srcs" | tr ',' '\n' \
+    | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//' \
+    | awk 'NF' \
+    | while IFS= read -r s; do
+        printf '%s\t%s\n' "$(source_rank "$s")" "$(canonical_source "$s")"
+      done \
+    | sort -t $'\t' -k1,1nr -k2,2 \
+    | cut -f2 \
+    | awk '!seen[$0]++' \
+    | head -n "$limit" \
+    | paste -sd ',' - \
+    | sed 's/,/, /g'
+}
+
+all_sources() {
+  local tech="$1"
+  local srcs="${FINDINGS_SOURCES[$tech]:-}"
+  [[ -z "$srcs" ]] && return 0
+  printf '%s\n' "$srcs" | tr ',' '\n' \
+    | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//' \
+    | awk 'NF' \
+    | awk '!seen[$0]++' \
+    | paste -sd ',' - \
+    | sed 's/,/, /g'
+}
+
+finding_is_versioned() {
+  local tech="$1"
+  local conf="${FINDINGS_CONFIDENCE[$tech]:-Unknown}"
+  local ver="${FINDINGS_VERSION[$tech]:-Unknown}"
+  [[ "$conf" != "Unknown" ]] && [[ -n "$ver" && "$ver" != "Unknown" ]]
+}
+
+category_rank() {
+  case "${1:-Technology}" in
+    "Web Server")      printf '10' ;;
+    "Language / Runtime") printf '20' ;;
+    "CMS")             printf '30' ;;
+    "Database")        printf '40' ;;
+    "JavaScript")      printf '50' ;;
+    "Library")         printf '60' ;;
+    "Load Balancer")   printf '70' ;;
+    "WAF / CDN")       printf '80' ;;
+    "TLS")             printf '90' ;;
+    "Operating System") printf '100' ;;
+    "Protocol")        printf '110' ;;
+    "Analytics")       printf '120' ;;
+    *)                 printf '200' ;;
+  esac
+}
+
+sorted_finding_keys() {
+  local include_unresolved="${1:-0}"
+  local k
+  for k in "${!FINDINGS_VERSION[@]}"; do
+    if (( include_unresolved )) || finding_is_versioned "$k"; then
+      printf '%s\t%s\t%s\n' \
+        "$(category_rank "${FINDINGS_CATEGORY[$k]:-Technology}")" \
+        "${FINDINGS_CATEGORY[$k]:-Technology}" "$k"
+    fi
+  done | sort -t $'\t' -k1,1n -k2,2 -k3,3 | cut -f3
+}
+
+# =============================================================================
+# Technology / version normalization
+# =============================================================================
+normalize_tech() {
+  local n
+  n="$(printf '%s' "$1" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]')"
+  # Joomla component/module/plugin identifiers are real slugs; keep the
+  # underscore instead of turning "com_content" into "com content".
+  case "$n" in
+    *" "com_*|*" "mod_*|*" "plg_*|com_*|mod_*|plg_*) ;;
+    *) n="${n//_/ }" ;;
+  esac
+  # Strip common asset suffixes so "jquery.min.js" and "bootstrap.min.css"
+  # normalize to their technology names.
+  n="${n%.js}"
+  n="${n%.css}"
+  n="${n%.min}"
+  case "$n" in
+    "apache http server"|"apache httpd"|"httpd"|"apache-httpd") printf 'Apache' ;;
+    "nginx") printf 'Nginx' ;;
+    "microsoft-iis"|"microsoft iis"|"microsoft iis httpd"|"iis") printf 'IIS' ;;
+    "php") printf 'PHP' ;;
+    "asp.net"|"aspnet"|"microsoft asp.net"|"asp net"|"microsoft asp net") printf 'ASP.NET' ;;
+    "openresty") printf 'OpenResty' ;;
+    "litespeed"|"litespeed web server") printf 'LiteSpeed' ;;
+    "caddy") printf 'Caddy' ;;
+    "cloudflare") printf 'Cloudflare' ;;
+    "cloudflare bot management") printf 'Cloudflare Bot Management' ;;
+    "akamai") printf 'Akamai' ;;
+    "fastly") printf 'Fastly' ;;
+    "sucuri") printf 'Sucuri' ;;
+    "netlify") printf 'Netlify' ;;
+    "amazon cloudfront"|"amazon-cloudfront") printf 'Amazon CloudFront' ;;
+    "adobe experience manager"|"adobe-experience-manager"|"aem") printf 'Adobe Experience Manager' ;;
+    "jquery") printf 'jQuery' ;;
+    "jquery ui") printf 'jQuery UI' ;;
+    "jquery migrate") printf 'jQuery Migrate' ;;
+    "react"|"react.js"|"reactjs") printf 'React' ;;
+    "vue"|"vue.js"|"vuejs") printf 'Vue.js' ;;
+    "angular"|"angularjs"|"angular.js") printf 'Angular' ;;
+    "wordpress") printf 'WordPress' ;;
+    "drupal") printf 'Drupal' ;;
+    "joomla"|"joomla!") printf 'Joomla' ;;
+    "moodle") printf 'Moodle' ;;
+    "silverstripe"|"silver stripe") printf 'SilverStripe' ;;
+    "magento") printf 'Magento' ;;
+    "shopify") printf 'Shopify' ;;
+    "haproxy") printf 'HAProxy' ;;
+    "f5"|"f5 big-ip"|"bigip"|"big-ip") printf 'F5' ;;
+    "schannel"|"microsoft schannel") printf 'Schannel' ;;
+    "tomcat"|"apache tomcat") printf 'Tomcat' ;;
+    "express"|"express.js") printf 'Express' ;;
+    "node.js"|"nodejs"|"node") printf 'Node.js' ;;
+    "openssl") printf 'OpenSSL' ;;
+    "bootstrap") printf 'Bootstrap' ;;
+    "lodash") printf 'Lodash' ;;
+    "dompurify") printf 'DOMPurify' ;;
+    "highlight.js"|"highlightjs") printf 'highlight.js' ;;
+    "moment.js"|"momentjs"|"moment") printf 'Moment.js' ;;
+    "next.js"|"nextjs"|"next") printf 'Next.js' ;;
+    "nuxt.js"|"nuxtjs"|"nuxt") printf 'Nuxt' ;;
+    "tailwind css"|"tailwindcss") printf 'Tailwind CSS' ;;
+    "mysql") printf 'MySQL' ;;
+    "mariadb") printf 'MariaDB' ;;
+    "postgresql"|"postgres") printf 'PostgreSQL' ;;
+    "mongodb"|"mongo db") printf 'MongoDB' ;;
+    "redis") printf 'Redis' ;;
+    "java") printf 'Java' ;;
+    "python") printf 'Python' ;;
+    "ruby") printf 'Ruby' ;;
+    "perl") printf 'Perl' ;;
+    "google analytics") printf 'Google Analytics' ;;
+    "google tag manager") printf 'Google Tag Manager' ;;
+    "font awesome") printf 'Font Awesome' ;;
+    "http/3") printf 'HTTP/3' ;;
+    "http/2") printf 'HTTP/2' ;;
+    "tls") printf 'TLS' ;;
+    "hsts"|"strict-transport-security") printf 'HSTS' ;;
+    "open graph"|"open-graph-protocol") printf 'Open Graph' ;;
+    "priority hints") printf 'Priority Hints' ;;
+    "microsoft httpapi"|"microsoft-httpapi") printf 'Microsoft HTTPAPI' ;;
+    "aws elb"|"awselb") printf 'AWS ELB' ;;
+    "wp plugin "*) printf 'WP plugin %s' "${n#wp plugin }" ;;
+    "wp theme "*) printf 'WP theme %s' "${n#wp theme }" ;;
+    "ubuntu") printf 'Ubuntu' ;;
+    "debian") printf 'Debian' ;;
+    "centos") printf 'CentOS' ;;
+    "amazon linux") printf 'Amazon Linux' ;;
+    "microsoft windows server"|"windows server") printf 'Windows Server' ;;
+    *)
+      # Title-case remaining tokens
+      printf '%s' "$n" | awk '{
+        for (i=1;i<=NF;i++) {
+          w=$i; c=toupper(substr(w,1,1)); rest=substr(w,2);
+          printf "%s%s%s", (i>1?" ":""), c, rest
+        }
+      }'
+      ;;
+  esac
+}
+
+# Reject header/plugin names that are not technologies. Keeping these out of
+# the finding set is essential: WhatWeb and Wappalyzer expose many headers as
+# "plugins" or "technologies", and their values must never become versions.
+is_noise_technology() {
+  local n
+  n="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//;s/[_]+/ /g')"
+  case "$n" in
+    ""|"unknown"|"http"|"https"|"hsts"|"strict-transport-security"|\
+    "x-frame-options"|"x-xss-protection"|"x-content-type-options"|\
+    "x-ua-compatible"|"x-powered-by"|"x-aspnet-version"|"x-runtime"|\
+    "x-backend"|"cookies"|"httponly"|"via-proxy"|"via"|"allow"|\
+    "redirectlocation"|"location"|"server"|"content-type"|\
+    "content-language"|"content-encoding"|"content-length"|\
+    "content-security-policy"|"cache-control"|"expires"|"pragma"|\
+    "vary"|"etag"|"last-modified"|"age"|"date"|"connection"|\
+    "transfer-encoding"|"accept-ranges"|"link"|"set-cookie"|\
+    "www-authenticate"|"alt-svc"|"referrer-policy"|\
+    "permissions-policy"|"feature-policy"|"uncommonheaders"|\
+    "country"|"ip"|"title"|"html5"|"script"|"metagenerator"|\
+    "httpserver"|"open graph"|"open-graph-protocol"|"priority hints"|\
+    "priority-hints")
+      return 0
+      ;;
+  esac
+  case "$n" in
+    x-*|content-*|access-control-*|cross-origin-*|cf-*|x-amz-*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+normalize_version() {
+  local v="$1"
+  v="$(printf '%s' "$v" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//;s/[[:space:]]+$//')"
+  [[ -z "$v" || "$v" == "null" || "$v" == "-" || "$v" == "Unknown" ]] && { printf ''; return 0; }
+  # A version must contain at least one digit. Header values such as "DENY"
+  # or "sameorigin" must never become versions.
+  [[ "$v" =~ [0-9] ]] || { printf ''; return 0; }
+  # Strip a leading v/V only when it precedes a digit ("v1.2", not "version").
+  if [[ "$v" =~ ^[vV][0-9] ]]; then
+    v="${v:1}"
+  fi
+  # Drop trailing parenthetical/build/distro junk, but keep meaningful
+  # prerelease suffixes such as -rc1, -beta2, and -p1.
+  v="$(printf '%s' "$v" | sed -E \
+    -e 's/[\(\[].*$//' \
+    -e 's/[-+~][0-9]*(ubuntu|deb|build|dfsg)[0-9.]*.*$//I' \
+    -e 's/[[:space:]]+$//' \
+    -e 's/[;,.]+$//')"
+  # Reject obvious non-versions early. This prevents header values such as
+  # "DENY", "IE=edge", "__cf_bm", and "max-age=2592000" from becoming versions.
+  case "$v" in
+    *"="*|*"<"*|*">"*|*"'"*|*'"'*|*"/"*|*"\\"*|*" "*)
+      # A numeric range may contain spaces around the separator.
+      if [[ ! "$v" =~ ^[0-9]+(\.[0-9]+)*[[:space:]]*[-,][[:space:]]*[0-9]+(\.[0-9]+)*$ ]]; then
+        printf ''
+        return 0
+      fi
+      ;;
+  esac
+  printf '%s' "$v"
+}
+
+# Extract the first dotted numeric version from a banner/string.
+extract_version() {
+  printf '%s' "${1:-}" \
+    | grep -oE '[0-9]+(\.[0-9]+){0,4}([a-z][0-9]*)?' \
+    | head -n 1 || true
+}
+
+# Compare two versions. Return 0 when $1 is a strict dotted refinement of $2,
+# 1 when $2 is a refinement of $1, 2 when they are equal, and 3 otherwise.
+# This deliberately does NOT use major-only prefix matching.
+version_cmp_specificity() {
+  local a="$1" b="$2"
+  [[ -z "$a" && -z "$b" ]] && return 2
+  [[ -z "$a" ]] && return 1
+  [[ -z "$b" ]] && return 0
+  [[ "$a" == "$b" ]] && return 2
+  if version_is_refinement "$a" "$b"; then return 0; fi
+  if version_is_refinement "$b" "$a"; then return 1; fi
+  return 3
+}
+
+version_found() {
+  # True only when an EXACT, non-empty version is already confirmed.
+  local tech
+  tech="$(normalize_tech "$1")"
+  [[ "${FINDINGS_CONFIDENCE[$tech]:-Unknown}" == "Exact" ]] \
+    && [[ -n "${FINDINGS_VERSION[$tech]:-}" ]] \
+    && [[ "${FINDINGS_VERSION[$tech]:-}" != "Unknown" ]]
+}
+
+unresolved_count() {
+  local k c=0
+  if (( ${#FINDINGS_VERSION[@]} > 0 )); then
+    for k in "${!FINDINGS_VERSION[@]}"; do
+      if [[ "${FINDINGS_CONFIDENCE[$k]:-Unknown}" != "Exact" ]]; then
+        ((c++)) || true
+      fi
+    done
+  fi
+  printf '%s' "$c"
+}
+
+unknown_count() {
+  local k c=0
+  if (( ${#FINDINGS_VERSION[@]} > 0 )); then
+    for k in "${!FINDINGS_VERSION[@]}"; do
+      if [[ "${FINDINGS_CONFIDENCE[$k]:-Unknown}" == "Unknown" ]]; then
+        ((c++)) || true
+      fi
+    done
+  fi
+  printf '%s' "$c"
+}
+
+any_unresolved() {
+  local n
+  n="$(unresolved_count)"
+  (( n > 0 )) || (( ${#FINDINGS_VERSION[@]} == 0 ))
+}
+
+max_confidence() {
+  local a b ar br
+  a="${1:-none}"
+  b="${2:-none}"
+  ar="$(confidence_level_rank "$a")"
+  br="$(confidence_level_rank "$b")"
+  if (( ar >= br )); then printf '%s' "$a"; else printf '%s' "$b"; fi
+}
+
+# Portable numeric version comparison for simple dotted versions. Returns
+# -1, 0, or 1 through stdout.
+version_compare_numeric() {
+  local a="${1:-0}" b="${2:-0}"
+  awk -v a="$a" -v b="$b" 'BEGIN {
+    n = split(a, av, "[.-]");
+    m = split(b, bv, "[.-]");
+    max = (n > m ? n : m);
+    for (i = 1; i <= max; i++) {
+      x = (i <= n ? av[i] + 0 : 0);
+      y = (i <= m ? bv[i] + 0 : 0);
+      if (x < y) { print -1; exit }
+      if (x > y) { print 1; exit }
+    }
+    print 0;
+  }'
+}
+
+version_in_range() {
+  local v="${1:-}" range="${2:-}"
+  [[ "$range" =~ ^([0-9]+(\.[0-9]+)*)[[:space:]]*[-,][[:space:]]*([0-9]+(\.[0-9]+)*)$ ]] || return 1
+  local lo="${BASH_REMATCH[1]}" hi="${BASH_REMATCH[3]}"
+  # A range bound such as "6.4" covers its patch releases (6.4.2).
+  [[ "$v" == "$hi" || "$v" == "$hi".* ]] && return 0
+  [[ "$v" == "$lo" || "$v" == "$lo".* ]] && return 0
+  [[ "$(version_compare_numeric "$v" "$lo")" != "-1" ]] \
+    && [[ "$(version_compare_numeric "$v" "$hi")" != "1" ]]
+}
+
+range_major_matches() {
+  local major="${1:-}" range="${2:-}"
+  [[ "$range" =~ ^([0-9]+(\.[0-9]+)*)[[:space:]]*[-,][[:space:]]*([0-9]+(\.[0-9]+)*)$ ]] || return 1
+  local lo="${BASH_REMATCH[1]}" hi="${BASH_REMATCH[3]}"
+  [[ "$lo" == "$major" || "$lo" == "$major".* || "$hi" == "$major" || "$hi" == "$major".* ]]
+}
+
+set_tech_identity() {
+  local tech="$1" identity vendor product cpe_type ecosystem package
+  identity="$(tech_identity "$tech")"
+  IFS='|' read -r vendor product cpe_type ecosystem package <<< "$identity"
+  FINDINGS_VENDOR[$tech]="$vendor"
+  FINDINGS_PRODUCT[$tech]="$product"
+  FINDINGS_CPE_TYPE[$tech]="${cpe_type:-a}"
+  FINDINGS_CPE_VENDOR[$tech]="$vendor"
+  FINDINGS_CPE_PRODUCT[$tech]="$product"
+  FINDINGS_ECOSYSTEM[$tech]="$ecosystem"
+  FINDINGS_PACKAGE[$tech]="$package"
+}
+
+# True when two versions cannot both describe the same installation.
+# Refinements (8.1 vs 8.1.2), compatible major/minor pairs, and versions inside
+# a reported range are NOT conflicts.
+versions_conflict() {
+  local a="${1:-}" at="${2:-Unknown}" b="${3:-}" bt="${4:-Unknown}"
+  [[ -z "$a" || -z "$b" || "$a" == "Unknown" || "$b" == "Unknown" ]] && return 1
+  [[ "$a" == "$b" ]] && return 1
+
+  case "${at}:${bt}" in
+    Exact:Exact)
+      version_is_refinement "$a" "$b" && return 1
+      version_is_refinement "$b" "$a" && return 1
+      return 0
+      ;;
+    Exact:Major)
+      version_major_matches "$a" "$b" && return 1
+      return 0
+      ;;
+    Major:Exact)
+      version_major_matches "$b" "$a" && return 1
+      return 0
+      ;;
+    Exact:Range)
+      version_in_range "$a" "$b" && return 1
+      return 0
+      ;;
+    Range:Exact)
+      version_in_range "$b" "$a" && return 1
+      return 0
+      ;;
+    Major:Range)
+      range_major_matches "$a" "$b" && return 1
+      return 0
+      ;;
+    Range:Major)
+      range_major_matches "$b" "$a" && return 1
+      return 0
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
+# Decide whether a candidate version should replace the currently chosen one.
+# Priority: version type (Exact > Major > Range > Unknown), then version
+# confidence, then specificity, then source reliability. This prevents a
+# low-confidence "1.2.3.4" from overwriting a high-confidence "1.2".
+should_replace_version() {
+  local old_type="${1:-Unknown}" old_vconf="${2:-none}" old_ver="${3:-}" old_src="${4:-unknown}"
+  local new_type="${5:-Unknown}" new_vconf="${6:-none}" new_ver="${7:-}" new_src="${8:-unknown}"
+  local old_tr new_tr old_cr new_cr
+
+  old_tr="$(version_type_rank "$old_type")"
+  new_tr="$(version_type_rank "$new_type")"
+  (( new_tr > old_tr )) && return 0
+  (( new_tr < old_tr )) && return 1
+
+  old_cr="$(confidence_level_rank "$old_vconf")"
+  new_cr="$(confidence_level_rank "$new_vconf")"
+  (( new_cr > old_cr )) && return 0
+  (( new_cr < old_cr )) && return 1
+
+  if version_is_refinement "$new_ver" "$old_ver"; then
+    return 0
+  fi
+  if version_is_refinement "$old_ver" "$new_ver"; then
+    return 1
+  fi
+
+  (( $(source_rank "$new_src") > $(source_rank "$old_src") ))
+}
+
+# Record a standardized finding.
+# Arguments:
+#   1 category            2 technology (raw)      3 version (raw)
+#   4 source tool         5 stage                  6 version type override
+#   7 evidence type       8 evidence location      9 evidence value
+#  10 evidence URL       11 version-confidence override
+record_finding() {
+  local category="${1:-Unknown}"
+  local tech_raw="${2:-}"
+  local ver_raw="${3:-}"
+  local source
+  source="$(canonical_source "${4:-unknown}")"
+  local stage="${5:-unknown}"
+  local conf_in="${6:-}"
+  local ev_type="${7:-}"
+  local ev_location="${8:-}"
+  local ev_value="${9:-}"
+  local ev_url="${10:-}"
+  local vconf_override="${11:-}"
+  [[ -z "$tech_raw" ]] && return 0
+
+  local tech
+  tech="$(normalize_tech "$tech_raw")"
+  [[ -z "$tech" ]] && return 0
+  # Defence in depth: a bare number, IP address, or the scanned host is not a
+  # technology name. This blocks malformed tool output from becoming findings.
+  case "$tech" in
+    *[A-Za-z]*) ;;
+    *) return 0 ;;
+  esac
+  [[ "${tech,,}" == "${TARGET_HOST,,}" ]] && return 0
+  [[ "$tech" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && return 0
+  is_noise_technology "$tech_raw" && return 0
+  is_noise_technology "$tech" && return 0
+  # Vulnerability identifiers and placeholder values are never technologies.
+  case "${tech,,}" in
+    cve-*|ghsa-*|cnvd-*|edb-*|n/a|na|none|null|true|false) return 0 ;;
+  esac
+
+  # ---- version normalization and type classification -----------------------
+  local ver range_keep=""
+  ver="$(normalize_version "$ver_raw")"
+  if [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*[[:space:]]*[-,][[:space:]]*[0-9]+(\.[0-9]+)*$ ]]; then
+    range_keep="$ver"
+  fi
+
+  local vtype
+  case "$conf_in" in
+    Exact|Major|Range|Unknown) vtype="$conf_in" ;;
+    *) vtype="$(version_type_of "$ver")" ;;
+  esac
+
+  # Never trust a declared type that contradicts the value.
+  if [[ -z "$ver" ]]; then
+    vtype="Unknown"
+    ver="Unknown"
+  elif [[ "$vtype" == "Exact" && "$(version_type_of "$ver")" != "Exact" ]]; then
+    vtype="$(version_type_of "$ver")"
+  elif [[ "$vtype" == "Range" && -z "$range_keep" ]]; then
+    vtype="$(version_type_of "$ver")"
+  fi
+
+  if [[ "$vtype" == "Range" ]]; then
+    [[ -z "$range_keep" ]] && range_keep="$ver"
+    ver="$range_keep"
+  fi
+  if [[ "$vtype" == "Unknown" ]]; then
+    ver="Unknown"
+  fi
+
+  # ---- identity and confidence --------------------------------------------
+  if [[ -z "${FINDINGS_CATEGORY[$tech]:-}" ]]; then
+    FINDINGS_CATEGORY[$tech]="$category"
+  fi
+  if [[ -z "${FINDINGS_VENDOR[$tech]+x}" ]]; then
+    set_tech_identity "$tech"
+  fi
+
+  local src_level det_level ver_level
+  src_level="$(source_confidence_level "$source")"
+  det_level="$src_level"
+  [[ "$conf_in" == "Inferred" ]] && det_level="$(min_confidence "$src_level" "medium")"
+
+  case "$vtype" in
+    Exact) ver_level="$src_level" ;;
+    Major) ver_level="$(min_confidence "$src_level" "medium")" ;;
+    Range) ver_level="low" ;;
+    *)     ver_level="none" ;;
+  esac
+  # Free-text extractions from low-trust sources stay low-confidence.
+  if [[ "$vtype" == "Exact" ]] && (( $(source_rank "$source") < 50 )); then
+    ver_level="low"
+  fi
+  [[ -n "$vconf_override" ]] && ver_level="$vconf_override"
+
+  # ---- evidence ------------------------------------------------------------
+  if [[ -z "$ev_type" ]]; then
+    case "$source" in
+      httpx)                             ev_type="header" ;;
+      wappy)                             ev_type="technology" ;;
+      whatweb)                           ev_type="plugin" ;;
+      retire)                            ev_type="javascript_library" ;;
+      testssl)                           ev_type="tls_finding" ;;
+      nmap)                              ev_type="service_banner" ;;
+      nuclei)                            ev_type="template" ;;
+      wpscan|droopescan|cmsmap|joomscan) ev_type="cms_scan" ;;
+      fingerprints)                      ev_type="asset_hash" ;;
+      amass)                             ev_type="certificate_transparency" ;;
+      *)                                 ev_type="observation" ;;
+    esac
+  fi
+  [[ -z "$ev_location" ]] && ev_location="$stage"
+  [[ -z "$ev_value" ]] && ev_value="${ver_raw:-$ver}"
+  [[ -z "$ev_url" ]] && ev_url="$TARGET_URL"
+  local ev_json
+  ev_json="$(evidence_json "$ev_type" "$ev_location" "$ev_value" "$ev_url")"
+
+  # Append one immutable normalized detection event.
+  local now
+  now="$(date -u +%FT%TZ)"
+  if [[ -n "$FINDINGS_JSONL" ]]; then
+    jq -c -n \
+      --arg schema "$SCHEMA_VERSION" \
+      --arg category "$category" \
+      --arg technology "$tech" \
+      --arg raw_technology "$tech_raw" \
+      --arg vendor "${FINDINGS_VENDOR[$tech]:-}" \
+      --arg product "${FINDINGS_PRODUCT[$tech]:-}" \
+      --arg version "$ver" \
+      --arg raw_version "$ver_raw" \
+      --arg version_type "$vtype" \
+      --arg version_confidence "$ver_level" \
+      --arg detection_confidence "$det_level" \
+      --arg source "$source" \
+      --arg stage "$stage" \
+      --argjson evidence "$ev_json" \
+      --arg observed_at "$now" \
+      '{schema_version:$schema, category:$category, technology:$technology,
+        raw_technology:$raw_technology, vendor:$vendor, product:$product,
+        version:$version, raw_version:$raw_version, version_type:$version_type,
+        version_confidence:$version_confidence,
+        detection_confidence:$detection_confidence, source:$source, stage:$stage,
+        evidence:$evidence, observed_at:$observed_at}' \
+      >> "$FINDINGS_JSONL" 2>/dev/null || true
+  fi
+
+  # Accumulate evidence for the aggregated report (bounded to 20 items).
+  FINDINGS_EVIDENCE_JSON[$tech]="$(jq -c \
+    --argjson ev "$ev_json" \
+    '. + [$ev] | if length > 20 then .[-20:] else . end' \
+    <<< "${FINDINGS_EVIDENCE_JSON[$tech]:-[]}" 2>/dev/null \
+    || printf '%s' "${FINDINGS_EVIDENCE_JSON[$tech]:-[]}")"
+
+  # ---- merge with the current per-technology state -------------------------
+  if [[ "$vtype" != "Unknown" ]]; then
+    local seen="${FINDINGS_VERSIONS_SEEN[$tech]:-}"
+    if [[ "|${seen}|" != *"|${ver}|"* ]]; then
+      FINDINGS_VERSIONS_SEEN[$tech]="${seen:+$seen|}$ver"
+    fi
+  fi
+
+  local old_ver="${FINDINGS_VERSION[$tech]:-}"
+  local old_type="${FINDINGS_CONFIDENCE[$tech]:-Unknown}"
+  local old_vconf="${FINDINGS_VERSION_CONFIDENCE[$tech]:-none}"
+  local old_source="${FINDINGS_PRIMARY_SOURCE[$tech]:-unknown}"
+
+  if [[ -n "$old_ver" && "$old_ver" != "Unknown" && "$vtype" != "Unknown" ]]; then
+    if versions_conflict "$old_ver" "$old_type" "$ver" "$vtype"; then
+      FINDINGS_CONFLICT[$tech]=1
+      FINDINGS_CONFLICT_VERSIONS[$tech]="${FINDINGS_VERSIONS_SEEN[$tech]:-$old_ver|$ver}"
+      FINDINGS_CONFLICT_DETAIL[$tech]="${FINDINGS_CONFLICT_DETAIL[$tech]:-}${FINDINGS_CONFLICT_DETAIL[$tech]:+; }${source}=${ver} vs ${old_source}=${old_ver}"
+      log_warn "Version conflict for $tech: ${old_source}='${old_ver}', ${source}='${ver}' — keeping the stronger candidate and marking CPE not ready"
+    fi
+  fi
+
+  # Keep the conflict version list in sync with every observed version, not
+  # just the pair that first triggered the conflict.
+  if [[ "${FINDINGS_CONFLICT[$tech]:-0}" == "1" ]]; then
+    FINDINGS_CONFLICT_VERSIONS[$tech]="${FINDINGS_VERSIONS_SEEN[$tech]}"
+  fi
+
+  local replace=0
+  if [[ -z "$old_ver" || "$old_ver" == "Unknown" ]]; then
+    replace=1
+  elif should_replace_version "$old_type" "$old_vconf" "$old_ver" "$old_source" \
+                               "$vtype" "$ver_level" "$ver" "$source"; then
+    replace=1
+  fi
+
+  if (( replace )); then
+    FINDINGS_VERSION[$tech]="$ver"
+    FINDINGS_STAGE[$tech]="$stage"
+    FINDINGS_CONFIDENCE[$tech]="$vtype"
+    FINDINGS_PRIMARY_SOURCE[$tech]="$source"
+    FINDINGS_VERSION_CONFIDENCE[$tech]="$ver_level"
+    if [[ "$vtype" == "Range" ]]; then
+      FINDINGS_RANGE[$tech]="$ver"
+    else
+      FINDINGS_RANGE[$tech]=""
+    fi
+  elif [[ "$ver" == "$old_ver" ]] \
+       && (( $(confidence_level_rank "$ver_level") > $(confidence_level_rank "$old_vconf") )); then
+    # Same version reported by a stronger source: upgrade its confidence.
+    FINDINGS_VERSION_CONFIDENCE[$tech]="$ver_level"
+    if (( $(source_rank "$source") > $(source_rank "$old_source") )); then
+      FINDINGS_PRIMARY_SOURCE[$tech]="$source"
+      FINDINGS_STAGE[$tech]="$stage"
+    fi
+  fi
+
+  FINDINGS_DETECTION_CONFIDENCE[$tech]="$(max_confidence \
+    "${FINDINGS_DETECTION_CONFIDENCE[$tech]:-none}" "$det_level")"
+
+  # ---- source attribution --------------------------------------------------
+  local srcs="${FINDINGS_SOURCES[$tech]:-}"
+  if [[ ",${srcs}," != *",${source},"* ]]; then
+    if [[ -z "$srcs" ]]; then
+      FINDINGS_SOURCES[$tech]="$source"
+    else
+      FINDINGS_SOURCES[$tech]="${srcs}, ${source}"
+    fi
+  fi
+
+  refresh_cpe_state "$tech"
+
+  # ---- TSV output ----------------------------------------------------------
+  if [[ -n "$FINDINGS_TSV" ]]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$category" "$tech" "$ver" "$source" "$stage" "$vtype" \
+      "$ver_level" "${FINDINGS_DETECTION_CONFIDENCE[$tech]:-none}" \
+      "${FINDINGS_CPE_READY[$tech]:-0}" \
+      >> "$FINDINGS_TSV"
+  fi
+
+  local cpe_note=""
+  [[ "${FINDINGS_CPE_READY[$tech]:-0}" == "1" ]] && cpe_note=", CPE-ready"
+  if [[ "$ver" != "Unknown" ]]; then
+    log_ok "$tech $ver  [$vtype/${ver_level} via $source${cpe_note}]"
+  else
+    log_verbose "Saw technology without version: $tech [$source]"
+  fi
+}
+
+# Record a vulnerability observation separately from the technology fingerprint.
+# Arguments:
+#   1 technology  2 source  3 vulnerability count  4 comma-separated IDs
+#   5 evidence URL  6 free-text detail
+mark_vulnerable() {
+  local tech
+  tech="$(normalize_tech "${1:-}")"
+  [[ -z "$tech" ]] && return 0
+  local source
+  source="$(canonical_source "${2:-vers}")"
+  local count="${3:-1}"
+  local ids="${4:-}"
+  local url="${5:-}"
+  local detail="${6:-}"
+  [[ "$count" =~ ^[0-9]+$ ]] || count=1
+  [[ -z "$url" ]] && url="$TARGET_URL"
+
+  FINDINGS_VULN[$tech]=1
+  FINDINGS_VULN_COUNT[$tech]=$(( ${FINDINGS_VULN_COUNT[$tech]:-0} + count ))
+  if [[ -n "$ids" ]]; then
+    FINDINGS_VULN_IDS[$tech]="${FINDINGS_VULN_IDS[$tech]:+${FINDINGS_VULN_IDS[$tech]},}${ids}"
+  fi
+  if [[ -n "$detail" ]]; then
+    FINDINGS_VULN_DETAIL[$tech]="${FINDINGS_VULN_DETAIL[$tech]:+${FINDINGS_VULN_DETAIL[$tech]}; }${detail}"
+  fi
+
+  if [[ -n "$VULN_JSONL" ]]; then
+    jq -c -n \
+      --arg schema "$SCHEMA_VERSION" \
+      --arg technology "$tech" \
+      --arg version "${FINDINGS_VERSION[$tech]:-Unknown}" \
+      --arg version_type "${FINDINGS_CONFIDENCE[$tech]:-Unknown}" \
+      --arg source "$source" \
+      --argjson count "$count" \
+      --arg ids "$ids" \
+      --arg detail "$detail" \
+      --arg url "$url" \
+      --arg observed_at "$(date -u +%FT%TZ)" \
+      '{schema_version:$schema, technology:$technology, version:$version,
+        version_type:$version_type, source:$source, vulnerability_count:$count,
+        vulnerability_ids:($ids | if . == "" then [] else split(",") end),
+        detail:$detail, evidence_url:$url, observed_at:$observed_at}' \
+      >> "$VULN_JSONL" 2>/dev/null || true
+  fi
+}
+
+guess_category() {
+  case "$(normalize_tech "$1")" in
+    Apache|Nginx|IIS|LiteSpeed|OpenResty|Tomcat|Caddy|"Microsoft HTTPAPI") printf 'Web Server' ;;
+    PHP|ASP.NET|Express|Node.js|Python|Ruby|Java|Perl) printf 'Language / Runtime' ;;
+    WordPress|Drupal|Joomla|Moodle|SilverStripe|Magento|Shopify|"Adobe Experience Manager") printf 'CMS' ;;
+    MySQL|MariaDB|PostgreSQL|MongoDB|Redis) printf 'Database' ;;
+    HAProxy|F5|"AWS ELB") printf 'Load Balancer' ;;
+    Schannel|TLS) printf 'TLS' ;;
+    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS") printf 'JavaScript' ;;
+    Cloudflare|"Cloudflare Bot Management"|Akamai|Fastly|Sucuri|Incapsula|Modsecurity|Netlify|"Amazon CloudFront") printf 'WAF / CDN' ;;
+    OpenSSL) printf 'Library' ;;
+    Ubuntu|Debian|CentOS|"Amazon Linux"|"Windows Server") printf 'Operating System' ;;
+    HTTP/2|HTTP/3) printf 'Protocol' ;;
+    "Google Analytics"|"Google Tag Manager") printf 'Analytics' ;;
+    "Font Awesome") printf 'Font' ;;
+    *) printf 'Technology' ;;
+  esac
+}
+
+# =============================================================================
+# WAF detection (headers from httpx / curl, optional wafw00f)
+# =============================================================================
+detect_waf() {
+  WAF_DETECTED=0
+  WAF_EVIDENCE=""
+  local blob=""
+  [[ -f "$HTTPX_HEADERS" ]] && blob="$(cat "$HTTPX_HEADERS" 2>/dev/null || true)"
+  blob="${blob}"$'\n'"$(run_timed curl -sS -D - -o /dev/null -L --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
+
+  local hit
+  hit="$(printf '%s' "$blob" | grep -iE \
+    '^(server:.*cloudflare|cf-ray:|cf-cache-status:|x-sucuri-|x-akamai-|x-cdn:|x-iinfo:|x-denied-reason:|x-firewall|x-waf|server:.*awselb|x-amz-cf-|x-datadome|x-cdn-forward|x-protected-by|x-mod-security|incap_ses|visid_incap|__cf_bm=)' \
+    || true)"
+  if [[ -n "$hit" ]]; then
+    WAF_DETECTED=1
+    WAF_EVIDENCE="response headers: $(printf '%s' "$hit" | head -n 3 | tr '\n' ' ')"
+  fi
+
+  if have_cmd wafw00f; then
+    log_verbose "Running wafw00f (optional WAF fingerprint)"
+    local wf
+    wf="$(run_timed wafw00f -a "$TARGET_URL" 2>/dev/null || true)"
+    # wafw00f prints "No WAF detected ..." on clean targets; do not treat that
+    # as a positive result.
+    if ! printf '%s' "$wf" | grep -qiE 'no (waf|firewall) detected' \
+       && printf '%s' "$wf" | grep -qiE 'is behind|waf detected|firewall detected'; then
+      WAF_DETECTED=1
+      WAF_EVIDENCE="${WAF_EVIDENCE:+$WAF_EVIDENCE; }wafw00f: $(printf '%s' "$wf" | grep -iE 'is behind|waf detected|firewall detected' | head -n 1)"
+    fi
+  else
+    log_verbose "wafw00f not installed — header/cookie heuristics only"
+  fi
+
+  if (( WAF_DETECTED )); then
+    log_warn "WAF/CDN fingerprint detected (${WAF_EVIDENCE:-unspecified})"
+  else
+    log_verbose "No WAF fingerprint from headers/wafw00f"
+  fi
+}
+
+confirm_nmap() {
+  if (( FORCE_NMAP )); then
+    log_warn "--force-nmap set; proceeding with low-noise nmap despite WAF caution"
+    return 0
+  fi
+  if (( ! WAF_DETECTED )); then
+    return 0
+  fi
+  log_warn "nmap -sV is the noisiest remaining stage and may trigger WAF/IDS."
+  if [[ ! -t 0 ]]; then
+    log_warn "Non-interactive stdin and WAF detected — skipping nmap (pass --force-nmap to override)."
+    return 1
+  fi
+  local ans=""
+  printf '%s' "Continue with low-noise nmap against ${TARGET_HOST}? [y/N] " >&2
+  read -r ans || ans="n"
+  [[ "$ans" =~ ^[Yy]$ ]]
+}
+
+# =============================================================================
+# Plugin runner
+# =============================================================================
+register_default_plugins() {
+  PASSIVE_STAGES=(
+    stage_passive_amass
+    # stage_passive_<toolname>   ← add extra passive plugins here
+  )
+  PROBING_STAGES=(
+    stage_probing_httpx
+    stage_probe_testssl
+    stage_probing_wappy
+    stage_probing_whatweb
+    stage_probing_retire
+  )
+  DEEP_STAGES=(
+    stage_deep_whatweb_aggressive
+    stage_deep_nuclei
+    route_cms_scanners
+    stage_deep_fingerprints
+    stage_deep_nmap
+    stage_deep_error_provocation
+  )
+}
+
+log_unresolved_snapshot() {
+  local label="$1"
+  local list="" k
+  if (( ${#FINDINGS_VERSION[@]} > 0 )); then
+    for k in "${!FINDINGS_VERSION[@]}"; do
+      if [[ "${FINDINGS_CONFIDENCE[$k]:-Unknown}" != "Exact" ]]; then
+        list+="${list:+, }$k:${FINDINGS_CONFIDENCE[$k]:-Unknown}"
+      fi
+    done
+  fi
+  if [[ -z "$list" && ${#FINDINGS_VERSION[@]} -gt 0 ]]; then
+    log_verbose "Version resolution after ${label}: all known technologies have Exact versions"
+  else
+    log_verbose "Version resolution after ${label}: unresolved [${list:-none yet}]"
+  fi
+}
+
+run_stage_list() {
+  local fn
+  for fn in "$@"; do
+    if ! declare -F "$fn" >/dev/null; then
+      log_warn "Registered stage '$fn' is not defined — skipping"
+      continue
+    fi
+    stage_delay
+    log_verbose "Invoking $fn"
+    if ! "$fn"; then
+      log_warn "Stage $fn returned non-zero — continuing pipeline"
+    fi
+    log_unresolved_snapshot "$fn"
+    if [[ "$fn" == "stage_probing_httpx" ]]; then
+      promote_discovered_hosts
+      apply_waf_throttle
+    fi
+  done
+}
+
+apply_waf_throttle() {
+  detect_waf
+  if (( WAF_DETECTED )); then
+    if (( DELAY_SECS < 2 )); then
+      EFFECTIVE_DELAY=2
+      log_warn "WAF detected — raising inter-request delay to ${EFFECTIVE_DELAY}s"
+    fi
+    RANDOM_UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+  fi
+}
+
+host_in_scope() {
+  local h="${1,,}"
+  local root="${TARGET_HOST,,}"
+  local base="$root"
+  # Best-effort eTLD+1: example.com from a.b.example.com (keeps last two labels).
+  if [[ "$root" == *.*.* ]]; then
+    base="$(printf '%s' "$root" | awk -F. '{print $(NF-1)"."$NF}')"
+  fi
+  [[ "$h" == "$root" || "$h" == *".$root" || "$h" == "$base" || "$h" == *".$base" ]]
+}
+
+promote_discovered_hosts() {
+  local count=0
+  [[ -f "$DISCOVERED_HOSTS_FILE" ]] && count="$(wc -l < "$DISCOVERED_HOSTS_FILE" | tr -d ' ')"
+  (( count > 0 )) || return 0
+
+  local use=0
+  if (( INCLUDE_DISCOVERED )); then
+    use=1
+  elif [[ -t 0 ]]; then
+    log_warn "amass discovered ${count} in-scope host(s) (see $DISCOVERED_HOSTS_FILE)"
+    head -n 10 "$DISCOVERED_HOSTS_FILE" >&2
+    (( count > 10 )) && log_warn "... plus $((count - 10)) more"
+    local ans=""
+    printf '%s' "Add these hosts to the authorized scan scope? [y/N] " >&2
+    read -r ans || ans="n"
+    [[ "$ans" =~ ^[Yy]$ ]] && use=1
+  else
+    log_info "Discovered hosts not promoted (pass --include-discovered). Count=${count}"
+    return 0
+  fi
+  (( use )) || return 0
+
+  # Hand the subdomain file to httpx as a normal input file. This avoids
+  # building massive command lines / arrays for large domains.
+  # Hand httpx bare hostnames so it probes both http:// and https://.
+  awk 'NF { print $0 }' "$DISCOVERED_HOSTS_FILE" > "$DISCOVERED_URLS_FILE"
+  local ndjson="$VERS_TMPDIR/httpx.discovered.json"
+  log_info "httpx on ${count} discovered host(s) from $DISCOVERED_URLS_FILE"
+  run_timed httpx -silent -td -sc -server -json -timeout "$TIMEOUT_SECS" \
+    -l "$DISCOVERED_URLS_FILE" -o "$ndjson" >/dev/null 2>"$VERS_TMPDIR/httpx.disc.err" || true
+  [[ -s "$ndjson" ]] || return 0
+
+  local line url
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" ]] && continue
+    url="$(printf '%s' "$line" | jq -r '.url // empty' 2>/dev/null || true)"
+    [[ -n "$url" ]] && append_live_url "$url"
+  done < "$ndjson"
+  log_info "Live URL(s) after discovery: $(live_url_count) (file: $LIVE_URLS_FILE)"
+}
+
+# =============================================================================
+# PHASE A — PASSIVE
+# =============================================================================
+# Signature for every stage_passive_<tool>():
+#   Uses TARGET_HOST / TARGET_URL. Must not send aggressive traffic.
+#   Calls record_finding. Returns 0 on handled completion.
+
+# Template for future passive tools (copy, rename, register in PASSIVE_STAGES):
+# stage_passive_example() {
+#   log_stage "Stage · example-passive"
+#   have_cmd example-tool || { log_warn "example-tool not installed (optional) — skipping"; return 0; }
+#   # parse, then: record_finding "Category" "Tech" "1.2.3" "example-tool" "passive"
+# }
+
+stage_passive_amass() {
+  log_stage "Stage  ·  amass intel + CT logs (passive)"
+  : > "$AMASS_RAW_FILE"
+
+  if have_cmd amass; then
+    log_verbose "amass intel -d $TARGET_HOST"
+    run_timed amass intel -d "$TARGET_HOST" >> "$AMASS_RAW_FILE" 2>"$VERS_TMPDIR/amass.err" || true
+    run_timed amass intel -whois -d "$TARGET_HOST" >> "$AMASS_RAW_FILE" 2>>"$VERS_TMPDIR/amass.err" || true
+  else
+    log_warn "amass skipped (optional): go install github.com/owasp-amass/amass/v4/...@master"
+  fi
+
+  # Certificate Transparency is passive (no traffic to the target).
+  local crt="$VERS_TMPDIR/crtsh.json"
+  if run_timed curl -sS --max-time "$TIMEOUT_SECS" \
+       "https://crt.sh/?q=%25.${TARGET_HOST}&output=json" -o "$crt" 2>/dev/null; then
+    if [[ -s "$crt" ]] && jq -e . "$crt" >/dev/null 2>&1; then
+      jq -r '.[]? | [.common_name, .issuer_name, .name_value] | @tsv' "$crt" 2>/dev/null \
+        | tr '\t' '\n' | tr ' ' '\n' >> "$AMASS_RAW_FILE" || true
+      local issuer
+      issuer="$(jq -r '.[0].issuer_name // empty' "$crt" 2>/dev/null || true)"
+      if [[ "$issuer" == *CloudFlare* || "$issuer" == *Cloudflare* ]]; then
+        record_finding "WAF / CDN" "Cloudflare" "" "amass-ct" "passive" "Inferred" \
+          "certificate_transparency" "issuer_name" "$issuer" "https://crt.sh/"
+      fi
+      if printf '%s' "$issuer" | grep -q "Let's Encrypt"; then
+        log_verbose "CT issuer: Let's Encrypt"
+      fi
+      # Software strings occasionally leak into O/OU fields.
+      local leaked
+      leaked="$(jq -r '.[].issuer_name // empty' "$crt" 2>/dev/null \
+        | grep -oiE 'nginx|apache|iis|cpanel|plesk|openssl' | sort -u || true)"
+      local s
+      while IFS= read -r s; do
+        [[ -n "$s" ]] && record_finding "$(guess_category "$s")" "$s" "" "amass-ct" "passive" "Inferred" \
+          "certificate_transparency" "issuer_name" "$s" "https://crt.sh/"
+      done <<< "$leaked"
+    fi
+  else
+    log_verbose "crt.sh lookup failed or timed out"
+  fi
+
+  # Normalize the raw amass/CT blob into one host per line and store it in a
+  # dedicated file. Subsequent phases consume the file, not a giant array.
+  sed -E 's/#.*$//; s/^[a-zA-Z]+:\/\///; s#[:/].*$##' "$AMASS_RAW_FILE" 2>/dev/null \
+    | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//' \
+    | grep -E '^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$' \
+    | awk 'NF && $0 ~ /\./' \
+    | sort -u \
+    | while IFS= read -r host; do
+        [[ "$host" == \*.* ]] && host="${host#*.}"
+        [[ -z "$host" || "$host" == "${TARGET_HOST,,}" ]] && continue
+        host_in_scope "$host" && append_discovered_host "$host"
+      done || true
+
+  local count=0
+  [[ -f "$DISCOVERED_HOSTS_FILE" ]] && count="$(wc -l < "$DISCOVERED_HOSTS_FILE" | tr -d ' ')"
+  if (( count > 0 )); then
+    log_info "amass/CT in-scope hosts: ${count} (file: $DISCOVERED_HOSTS_FILE)"
+  else
+    log_verbose "No additional in-scope hosts from amass/CT"
+  fi
+}
+
+# =============================================================================
+# PHASE B — PROBING
+# =============================================================================
+stage_probing_httpx() {
+  log_stage "Stage 3  ·  httpx (live baseline)"
+  : > "$HTTPX_HEADERS"
+  local rc=0
+  # -silent -td -sc -server plus JSON for structured parse; include response headers for WAF heuristics.
+  run_timed httpx -u "$TARGET_URL" -silent -td -sc -server -title -json \
+    -include-response-header -timeout "$TIMEOUT_SECS" \
+    -o "$HTTPX_JSON" >/dev/null 2>"$VERS_TMPDIR/httpx.err" || rc=$?
+
+  if [[ ! -s "$HTTPX_JSON" ]]; then
+    log_warn "httpx produced no JSON (rc=$rc). Falling back to the original URL as the only live target."
+    append_live_url "$TARGET_URL"
+    return 0
+  fi
+
+  # httpx may emit NDJSON
+  local line url sc server techs title hdr
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" ]] && continue
+    url="$(printf '%s' "$line" | jq -r '.url // .input // empty' 2>/dev/null || true)"
+    sc="$(printf '%s' "$line" | jq -r '.status_code // empty' 2>/dev/null || true)"
+    server="$(printf '%s' "$line" | jq -r '.webserver // .server // empty' 2>/dev/null || true)"
+    title="$(printf '%s' "$line" | jq -r '.title // empty' 2>/dev/null || true)"
+    hdr="$(printf '%s' "$line" | jq -r '.header // .raw_header // empty' 2>/dev/null || true)"
+    [[ -n "$hdr" ]] && printf '%s\n' "$hdr" >> "$HTTPX_HEADERS"
+    log_verbose "httpx live=$url status=$sc server=$server title=$title"
+    [[ -n "$url" ]] && append_live_url "$url"
+    if [[ -n "$server" && "$server" =~ [A-Za-z] ]]; then
+      # webserver often "nginx/1.18.0"
+      local sname sver
+      sname="$(printf '%s' "$server" | sed -E 's/[\/ ].*$//')"
+      sver="$(extract_version "$server")"
+      record_finding "Web Server" "$sname" "$sver" "httpx" "probing" "" \
+        "header" "Server" "$server" "$url"
+    fi
+    techs="$(printf '%s' "$line" | jq -r '
+      (.tech // .technologies // []) | if type=="array" then .[] else . end
+      | if type=="object" then (.name // empty) + "\t" + (.version // "")
+        else tostring + "\t" end
+    ' 2>/dev/null || true)"
+    local tname tver
+    while IFS=$'\t' read -r tname tver; do
+      [[ -z "$tname" ]] && continue
+      # httpx -td often returns strings such as "PHP:8.1.2" instead of objects.
+      if [[ -z "$tver" && "$tname" == *:* ]]; then
+        tver="${tname#*:}"
+        tname="${tname%%:*}"
+      fi
+      record_finding "$(guess_category "$tname")" "$tname" "$tver" "httpx" "probing" "" \
+        "technology" "httpx.tech" "$tname" "$url"
+    done <<< "$techs"
+  done < "$HTTPX_JSON"
+
+  if (( $(live_url_count) == 0 )); then
+    log_warn "No live URLs from httpx — using original target"
+    append_live_url "$TARGET_URL"
+  else
+    log_info "Live URL(s): $(live_url_count) (file: $LIVE_URLS_FILE)"
+  fi
+}
+
+_wappy_bin() {
+  if have_cmd wappy; then printf 'wappy'; return 0; fi
+  if [[ -x "$HOME/go/bin/wappy" ]]; then printf '%s' "$HOME/go/bin/wappy"; return 0; fi
+  return 1
+}
+
+_wappy_category() {
+  local name="$1" cat="$2" known
+  known="$(guess_category "$name")"
+  if [[ "$known" != "Technology" ]]; then
+    printf '%s' "$known"
+    return 0
+  fi
+  case "$cat" in
+    "Programming languages"|"Programming language") printf 'Language / Runtime' ;;
+    "Web servers"|"Web server"|"Reverse proxies") printf 'Web Server' ;;
+    "CMS"|"Blogs"|"Ecommerce") printf 'CMS' ;;
+    "WordPress plugins") printf 'CMS Plugin' ;;
+    "WordPress themes") printf 'CMS Theme' ;;
+    "JavaScript frameworks"|"JavaScript libraries"|"JavaScript graphics") printf 'JavaScript' ;;
+    "Databases"|"Database") printf 'Database' ;;
+    "Operating systems"|"Operating system") printf 'Operating System' ;;
+    "CDN"|"Security"|"WAF") printf 'WAF / CDN' ;;
+    "Analytics"|"Tag managers") printf 'Analytics' ;;
+    "Font scripts"|"Font") printf 'Font' ;;
+    "Miscellaneous") printf 'Technology' ;;
+    *) printf '%s' "${cat:-Technology}" ;;
+  esac
+}
+
+stage_probing_wappy() {
+  log_stage "Stage 4  ·  Wappy (technology + version detection)"
+  local bin
+  if ! bin="$(_wappy_bin)"; then
+    log_warn "Wappy skipped (optional): go install github.com/gokulapap/wappalyzer-cli/cmd/wappy@latest"
+    return 0
+  fi
+
+  # Wappy consumes the live-URLs file directly, so large domains do not turn
+  # into huge command lines or shell arrays.
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+  local args=(
+    -f "$LIVE_URLS_FILE"
+    --format jsonl
+    --output "$WAPPY_JSONL"
+    --fetch-assets
+    --timeout "${TIMEOUT_SECS}s"
+    --min-confidence "$WAPPY_MIN_CONFIDENCE"
+    --user-agent "$RANDOM_UA"
+    --fail-on-error=false
+  )
+  if [[ "$MODE" == "deep" ]]; then
+    args+=(--deep)
+  else
+    args+=(--crawl 2)
+  fi
+  if (( EFFECTIVE_DELAY > 0 )); then
+    local rate
+    rate="$(awk -v d="$EFFECTIVE_DELAY" 'BEGIN { printf "%.4f", 1/d }')"
+    args+=(--rate "$rate" --concurrency 3)
+  else
+    args+=(--concurrency 10)
+  fi
+
+  log_verbose "wappy ${args[*]}"
+  if ! run_timed "$bin" "${args[@]}" >/dev/null 2>"$VERS_TMPDIR/wappy.err"; then
+    log_warn "Wappy exited non-zero — parsing any partial JSONL output"
+  fi
+  [[ -s "$WAPPY_JSONL" ]] || { log_warn "Wappy produced no JSONL"; return 0; }
+
+  local line server tls techs cat name ver sname sver wurl evt evv evu
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" ]] && continue
+    if ! printf '%s' "$line" | jq -e . >/dev/null 2>&1; then
+      continue
+    fi
+    wurl="$(printf '%s' "$line" | jq -r '.final_url // .url // .input // empty' 2>/dev/null || true)"
+    [[ -z "$wurl" ]] && wurl="$TARGET_URL"
+    server="$(printf '%s' "$line" | jq -r '.server // empty' 2>/dev/null || true)"
+    tls="$(printf '%s' "$line" | jq -r '.tls_version // empty' 2>/dev/null || true)"
+    if [[ -n "$server" ]]; then
+      sname="$(printf '%s' "$server" | sed -E 's/[\/ ].*$//')"
+      sver="$(extract_version "$server")"
+      record_finding "$(guess_category "$sname")" "$sname" "$sver" "wappy" "probing" "" \
+        "header" "server" "$server" "$wurl"
+    fi
+    if [[ -n "$tls" ]]; then
+      record_finding "TLS" "TLS" "${tls#TLS }" "wappy" "probing" "" \
+        "tls_version" "tls_version" "$tls" "$wurl"
+    fi
+
+    techs="$(printf '%s' "$line" | jq -r '
+      (.technologies // [])[]
+      | [
+          ((.categories // [])[0] // "Technology"),
+          (.name // empty),
+          (.version // ""),
+          (((.evidence // [])[0].type) // "technology"),
+          (((.evidence // [])[0].value) // ""),
+          (((.evidence // [])[0].url) // "")
+        ] | @tsv
+    ' 2>/dev/null || true)"
+    while IFS=$'\t' read -r cat name ver evt evv evu; do
+      [[ -z "$name" ]] && continue
+      version_found "$name" && [[ -z "$ver" ]] && continue
+      [[ -z "$evu" ]] && evu="$wurl"
+      record_finding "$(_wappy_category "$name" "$cat")" "$name" "$ver" "wappy" "probing" "" \
+        "${evt:-technology}" "${evt:-technology}" "${evv:-$name}" "$evu"
+    done <<< "$techs"
+  done < "$WAPPY_JSONL"
+}
+
+stage_probing_whatweb() {
+  log_stage "Stage 5  ·  WhatWeb (standard, non-aggressive)"
+  if ! have_cmd whatweb; then
+    log_warn "WhatWeb skipped (optional): install whatweb"
+    return 0
+  fi
+  _whatweb_run 1 "whatweb" "probing"
+}
+
+_whatweb_run() {
+  local aggression="$1" source="$2" stage="$3"
+  local url json_file i=0
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+  while IFS= read -r url || [[ -n "$url" ]]; do
+    [[ -z "$url" ]] && continue
+    ((i++)) || true
+    json_file="$VERS_TMPDIR/whatweb_${source}_${i}.json"
+    : > "$json_file"
+    stage_delay
+    # --log-json=- prints JSON; -q quieter; --no-errors reduces noise
+    if ! run_timed whatweb -a "$aggression" --no-errors -q --log-json="$json_file" "$url" >/dev/null 2>"$VERS_TMPDIR/whatweb.err"; then
+      log_verbose "whatweb -a $aggression exited non-zero for $url (continuing)"
+    fi
+    [[ -s "$json_file" ]] || { rm -f "$json_file"; continue; }
+    local rows
+    rows="$(jq -r '
+      (if type=="array" then .[] else . end)
+      | .plugins // {}
+      | to_entries[]
+      | .key as $name
+      | select(($name | test("Country|IP|HTTPServer|Title|UncommonHeaders|Content-Language|X-Powered-By|MetaGenerator|HTML5|Script"; "i")) | not)
+      | ( .value.version // [] | if type=="array" then .[0] else . end ) as $ver
+      | ( .value.string // [] | if type=="array" then .[0] else . end ) as $str
+      | [$name, ($ver // ""), ($str // "")] | @tsv
+    ' "$json_file" 2>/dev/null || true)"
+    local name ver extra
+    while IFS=$'\t' read -r name ver extra; do
+      [[ -z "$name" ]] && continue
+      case "${name,,}" in
+        country|ip|title|uncommonheaders|content-language|html5|script|metagenerator|httpserver|x-powered-by) continue ;;
+      esac
+      # WhatWeb sometimes leaves punctuation on the version string.
+      ver="$(printf '%s' "$ver" | sed -E 's/[[:space:],;]+$//')"
+      if [[ -z "$ver" && -n "$extra" ]]; then
+        ver="$(extract_version "$extra")"
+      fi
+      if [[ "$ver" == */* || "$ver" == *" "* ]]; then
+        ver="$(extract_version "$ver")"
+      fi
+      if version_found "$name" && [[ -z "$ver" ]]; then
+        continue
+      fi
+      record_finding "$(guess_category "$name")" "$name" "$ver" "$source" "$stage" "" \
+        "plugin" "$name" "${extra:-$ver}" "$url"
+    done <<< "$rows"
+
+    # HTTPServer / X-Powered-By often carry "nginx/1.18.0" or "PHP/8.1.2"
+    local banners
+    banners="$(jq -r '
+      (if type=="array" then .[] else . end)
+      | .plugins // {}
+      | [ .HTTPServer.string[]?, .["X-Powered-By"].string[]?, .["X-AspNet-Version"].string[]? ]
+      | .[]?
+    ' "$json_file" 2>/dev/null || true)"
+    local b
+    while IFS= read -r b; do
+      [[ -n "$b" ]] && record_banner_pairs "$b" "$source" "$stage" "$url"
+    done <<< "$banners"
+  done < "$LIVE_URLS_FILE"
+  return 0
+}
+
+record_banner_pairs() {
+  local banner="$1" source="$2" stage="$3" url="${4:-}"
+  local pair name ver
+  while IFS= read -r pair; do
+    [[ -z "$pair" ]] && continue
+    name="${pair%%/*}"
+    ver="${pair#*/}"
+    [[ -z "$name" || -z "$ver" ]] && continue
+    record_finding "$(guess_category "$name")" "$name" "$ver" "$source" "$stage" "" \
+      "header" "$name" "$banner" "${url:-$TARGET_URL}"
+  done < <(printf '%s\n' "$banner" | grep -oE '[A-Za-z][A-Za-z0-9._-]*/[0-9][A-Za-z0-9._-]*' || true)
+}
+
+stage_probing_retire() {
+  log_stage "Stage 6  ·  Retire.js (JavaScript libraries, batched)"
+  if ! have_cmd retire; then
+    log_warn "Retire.js skipped (optional): npm install -g retire"
+    return 0
+  fi
+  : > "$RETIRE_SCRIPTS_FILE"
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+
+  local url page scripts src abs count=0
+  while IFS= read -r url || [[ -n "$url" ]]; do
+    [[ -z "$url" ]] && continue
+    stage_delay
+    page="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" "$url" 2>/dev/null || true)"
+    [[ -n "$page" ]] || continue
+    scripts="$(printf '%s' "$page" | grep -oE '<script[^>]+src=["'\''][^"'\'']+' | sed -E 's/^.*src=["'\'']//' || true)"
+    while IFS= read -r src; do
+      [[ -z "$src" ]] && continue
+      case "$src" in
+        http://*|https://*) abs="$src" ;;
+        //*) abs="${TARGET_SCHEME}:${src}" ;;
+        /*) abs="${TARGET_ORIGIN}${src}" ;;
+        *) abs="${url%/}/$src" ;;
+      esac
+      grep -Fxq -- "$abs" "$RETIRE_SCRIPTS_FILE" 2>/dev/null && continue
+      printf '%s\n' "$abs" >> "$RETIRE_SCRIPTS_FILE"
+      ((count++)) || true
+      if (( count >= RETIRE_MAX_SCRIPTS )); then
+        log_warn "Retire.js script cap reached (${RETIRE_MAX_SCRIPTS}); see $RETIRE_SCRIPTS_FILE"
+        break 2
+      fi
+    done <<< "$scripts"
+  done < "$LIVE_URLS_FILE"
+
+  if [[ ! -s "$RETIRE_SCRIPTS_FILE" ]]; then
+    log_verbose "No JavaScript files discovered for Retire.js"
+    return 0
+  fi
+
+  # Download the script set once, then scan the whole directory in a single
+  # Retire.js invocation. This scales much better than one process per file.
+  local i=0 jsfile jsurl
+  while IFS= read -r jsurl || [[ -n "$jsurl" ]]; do
+    [[ -z "$jsurl" ]] && continue
+    ((i++)) || true
+    jsfile="$JS_DIR/lib_${i}.js"
+    stage_delay
+    if ! run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" -o "$jsfile" "$jsurl" 2>/dev/null; then
+      log_verbose "Failed to fetch $jsurl"
+      rm -f "$jsfile"
+      continue
+    fi
+    if [[ -s "$jsfile" ]]; then
+      printf '%s\t%s\n' "$(basename "$jsfile")" "$jsurl" >> "$RETIRE_MAP_FILE"
+    else
+      rm -f "$jsfile"
+    fi
+  done < "$RETIRE_SCRIPTS_FILE"
+
+  : > "$RETIRE_JSON"
+  run_timed retire --path "$JS_DIR" --outputformat json \
+    --outputpath "$RETIRE_JSON" --exitwith 0 >/dev/null 2>"$VERS_TMPDIR/retire.err" || true
+  if [[ ! -s "$RETIRE_JSON" ]] || ! jq -e . "$RETIRE_JSON" >/dev/null 2>&1; then
+    log_warn "Retire.js produced no valid JSON"
+    return 0
+  fi
+
+  # Persist a clean, machine-readable hand-off table. Later phases and external
+  # tooling can consume this file without re-running Retire.js.
+  local rows_file="$VERS_TMPDIR/retire.rows"
+  jq -r '
+    .data[]?
+    | .file as $file
+    | .results[]?
+    | [
+        (.component // .npmname // empty),
+        (.version // ""),
+        (((.vulnerabilities // []) | length) | tostring),
+        ($file | split("/") | last),
+        ([ .vulnerabilities[]?
+           | (.identifiers // {}) as $ids
+           | ( ($ids.CVE // [])[]?, ($ids.GHSA // [])[]? )
+         ] | map(select(. != null and . != "")) | unique | join(",")),
+        ([ .vulnerabilities[]? | (.severity // empty) ]
+         | map(select(. != null and . != "")) | unique | join(","))
+      ] | @tsv
+  ' "$RETIRE_JSON" 2>/dev/null > "$rows_file" || true
+
+  local name ver vuln_n base origin ids sev
+  while IFS=$'\t' read -r name ver vuln_n base ids sev || [[ -n "${name:-}" ]]; do
+    [[ -z "${name:-}" ]] && continue
+    origin="$(awk -F'\t' -v f="$base" '$1 == f { print $2; exit }' "$RETIRE_MAP_FILE" 2>/dev/null || true)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "$vuln_n" "${origin:-$base}" "$ids" "$sev" >> "$RETIRE_RESULTS_FILE"
+  done < "$rows_file"
+
+  import_retire_results
+}
+
+import_retire_results() {
+  (( RETIRE_IMPORTED )) && return 0
+  RETIRE_IMPORTED=1
+  [[ -s "$RETIRE_RESULTS_FILE" ]] || return 0
+
+  local name ver vuln_n origin ids sev
+  while IFS=$'\t' read -r name ver vuln_n origin ids sev || [[ -n "${name:-}" ]]; do
+    [[ -z "${name:-}" || "$name" == \#* || "$name" == "component" ]] && continue
+    record_finding "JavaScript" "$name" "$ver" "retire" "probing" "" \
+      "javascript_library" "$name" "${name}@${ver:-unknown}" "${origin:-$TARGET_URL}"
+    if [[ "${vuln_n:-0}" =~ ^[1-9] ]]; then
+      mark_vulnerable "$name" "retire" "$vuln_n" "$ids" "${origin:-}" "severity=${sev:-unknown}"
+      log_warn "Retire.js: $name ${ver:-?} from ${origin:-unknown} has ${vuln_n} known vulnerabilities"
+    fi
+  done < "$RETIRE_RESULTS_FILE"
+}
+
+_https_live() {
+  [[ -s "$LIVE_URLS_FILE" ]] && grep -q '^https://' "$LIVE_URLS_FILE" && return 0
+  [[ "$TARGET_SCHEME" == "https" ]]
+}
+
+_testssl_bin() {
+  if have_cmd testssl.sh; then printf 'testssl.sh'; return 0; fi
+  if have_cmd testssl; then printf 'testssl'; return 0; fi
+  local p
+  for p in /usr/bin/testssl.sh /usr/share/testssl.sh/testssl.sh /opt/testssl.sh/testssl.sh; do
+    [[ -x "$p" ]] && { printf '%s' "$p"; return 0; }
+  done
+  return 1
+}
+
+stage_probe_testssl() {
+  log_stage "Stage  ·  testssl.sh (TLS terminator fingerprint)"
+  local bin
+  if ! bin="$(_testssl_bin)"; then
+    log_warn "testssl.sh skipped (optional): apt install testssl.sh  or clone https://github.com/drwetter/testssl.sh"
+    return 0
+  fi
+  if ! _https_live; then
+    log_info "No live HTTPS URL from httpx — skipping testssl.sh"
+    return 0
+  fi
+  local json="$VERS_TMPDIR/testssl.json"
+  local extra=(--quiet --color 0 --jsonfile "$json")
+  [[ "$MODE" != "deep" ]] && extra+=(--fast)
+  local target=""
+  [[ -s "$LIVE_URLS_FILE" ]] && target="$(grep -m1 '^https://' "$LIVE_URLS_FILE" 2>/dev/null || true)"
+  [[ -n "$target" ]] || target="$TARGET_HOST"
+  log_verbose "testssl ${extra[*]} $target"
+  local old_t="$TIMEOUT_SECS"
+  TIMEOUT_SECS=$(( TIMEOUT_SECS < 180 ? 180 : TIMEOUT_SECS ))
+  run_timed "$bin" "${extra[@]}" "$target" >/dev/null 2>"$VERS_TMPDIR/testssl.err" || true
+  TIMEOUT_SECS="$old_t"
+  [[ -s "$json" ]] || { log_warn "testssl.sh produced no JSON"; return 0; }
+
+  local rows
+  rows="$(jq -r '
+    (if type=="array" then .[] else .findings[]? // . end)
+    | select(type=="object")
+    | [(.id // ""), (.finding // .cve // ""), (.severity // "")] | @tsv
+  ' "$json" 2>/dev/null || true)"
+
+  local id finding sev openssl_ver="" banner="" http_srv=""
+  while IFS=$'\t' read -r id finding sev; do
+    [[ -z "$id" ]] && continue
+    case "$id" in
+      service|banner)
+        banner="$finding"
+        ;;
+      HTTP_server|HTTP_SERVER|http_header_server)
+        http_srv="$finding"
+        ;;
+    esac
+    if [[ "$finding" =~ OpenSSL[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+[a-z]?) ]]; then
+      openssl_ver="${BASH_REMATCH[1]}"
+    elif [[ "$finding" =~ OpenSSL/([0-9]+\.[0-9]+\.[0-9]+[a-z]?) ]]; then
+      openssl_ver="${BASH_REMATCH[1]}"
+    fi
+  done <<< "$rows"
+
+  if [[ -n "$openssl_ver" ]]; then
+    record_finding "Library" "OpenSSL" "$openssl_ver" "testssl" "probing" "Exact" \
+      "tls_finding" "OpenSSL" "$openssl_ver" "$target"
+  fi
+  if [[ -n "$http_srv" ]]; then
+    local sname sver
+    sname="$(printf '%s' "$http_srv" | sed -E 's/[\/ ].*$//')"
+    sver="$(extract_version "$http_srv")"
+    record_finding "Web Server" "$sname" "$sver" "testssl" "probing" "" \
+      "header" "HTTP_server" "$http_srv" "$target"
+  fi
+  if [[ -n "$banner" ]]; then
+    local bname bver
+    bname="$(printf '%s' "$banner" | sed -E 's/[\/ ].*$//')"
+    bver="$(extract_version "$banner")"
+    [[ -n "$bname" ]] && record_finding "$(guess_category "$bname")" "$bname" "$bver" "testssl" "probing" "" \
+      "service_banner" "service" "$banner" "$target"
+  fi
+
+  # Implementation quirks → inferred software (never claimed as Exact).
+  local blob
+  blob="$(cat "$json")"
+  _testssl_infer "$blob" "$target"
+}
+
+_testssl_infer() {
+  local blob="$1" url="${2:-$TARGET_URL}"
+  if printf '%s' "$blob" | grep -qi 'cloudflare'; then
+    record_finding "WAF / CDN" "Cloudflare" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "cloudflare" "$url"
+  fi
+  if printf '%s' "$blob" | grep -qiE 'schannel|iis|microsoft'; then
+    record_finding "Web Server" "IIS" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "schannel/iis" "$url"
+    record_finding "TLS" "Schannel" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "schannel" "$url"
+  fi
+  if printf '%s' "$blob" | grep -qi 'haproxy'; then
+    record_finding "Load Balancer" "HAProxy" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "haproxy" "$url"
+  fi
+  if printf '%s' "$blob" | grep -qiE 'big-?ip|f5 '; then
+    record_finding "Load Balancer" "F5" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "f5/big-ip" "$url"
+  fi
+  if printf '%s' "$blob" | grep -qi 'nginx'; then
+    version_found "Nginx" || record_finding "Web Server" "Nginx" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "nginx" "$url"
+  fi
+  if printf '%s' "$blob" | grep -qi 'apache'; then
+    version_found "Apache" || record_finding "Web Server" "Apache" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "apache" "$url"
+  fi
+  if printf '%s' "$blob" | grep -qi 'openssl' && ! version_found "OpenSSL"; then
+    record_finding "Library" "OpenSSL" "" "testssl" "probing" "Inferred" \
+      "tls_finding" "implementation_quirk" "openssl" "$url"
+  fi
+}
+
+# =============================================================================
+# PHASE C — TARGETED DEEP-DIVE (unresolved versions only)
+# =============================================================================
+stage_deep_whatweb_aggressive() {
+  log_stage "Stage 7  ·  WhatWeb aggressive (-a 3) — unresolved only"
+  if ! have_cmd whatweb; then
+    log_warn "WhatWeb aggressive skipped (optional): whatweb not installed"
+    return 0
+  fi
+  if ! any_unresolved; then
+    log_info "All known technologies already have versions — skipping aggressive WhatWeb"
+    return 0
+  fi
+  _whatweb_run 3 "whatweb" "deep"
+}
+
+stage_deep_nuclei() {
+  log_stage "Stage 8  ·  nuclei http/technologies — unresolved only"
+  if ! have_cmd nuclei; then
+    log_warn "nuclei skipped (optional): install nuclei (ProjectDiscovery)"
+    return 0
+  fi
+  if ! any_unresolved; then
+    log_info "All known technologies already have versions — skipping nuclei"
+    return 0
+  fi
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+
+  # nuclei writes one JSON object per finding. Persist that JSONL to the
+  # artifacts directory and parse it afterwards, instead of scraping text.
+  local rc=0
+  run_timed nuclei -l "$LIVE_URLS_FILE" -t http/technologies/ -silent -nc \
+    -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
+    >/dev/null 2>"$VERS_TMPDIR/nuclei.err" || rc=$?
+
+  if [[ ! -s "$NUCLEI_JSONL" ]]; then
+    log_verbose "nuclei technologies set produced nothing (rc=$rc) — trying -tags tech,tech-detect"
+    rc=0
+    run_timed nuclei -l "$LIVE_URLS_FILE" -tags tech,tech-detect -silent -nc \
+      -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
+      >/dev/null 2>>"$VERS_TMPDIR/nuclei.err" || rc=$?
+  fi
+
+  if [[ ! -s "$NUCLEI_JSONL" ]]; then
+    log_verbose "nuclei produced no JSONL findings (rc=$rc)"
+    return 0
+  fi
+  import_nuclei_results
+}
+
+import_nuclei_results() {
+  [[ -s "$NUCLEI_JSONL" ]] || return 0
+
+  # Map nuclei templates to (technology, version) pairs. The parser is
+  # deliberately restrictive: names come from the matcher, metadata.product,
+  # or a small template-id map — never from the URL or the matched host.
+  local rows
+  rows="$(jq -r '
+    def ver_of:
+      ( . // "" | tostring )
+      | (capture("(?<v>[0-9]+(?:\\.[0-9]+){1,4}(?:[a-z][0-9]*)?)") // {})
+      | (.v // "");
+
+    def tid_name:
+      ( . | tostring )
+      | sub("-(version-)?detect$"; "")
+      | sub("-version$"; "")
+      | sub("-eol$"; "")
+      | if . == "aspnet" then "ASP.NET"
+        elif . == "php" then "PHP"
+        elif . == "nginx" then "Nginx"
+        elif . == "apache" then "Apache"
+        elif . == "jquery" then "jQuery"
+        else . end;
+
+    select(type == "object")
+    | ."template-id" as $tid
+    | select($tid != null and $tid != "")
+    | ((."matcher-name" // "") | tostring) as $m
+    | ((."extracted-results" // []) | if type == "array" then (.[0] // "") else . end | tostring) as $ext
+    | ((.info.metadata.product // "") | tostring) as $product
+    | ((."matched-at" // .host // "") | tostring) as $url
+
+    | if $tid == "tech-detect" then
+        if $m != "" then [$m, "", $tid, $m, $url] | @tsv else empty end
+      elif $tid == "metatag-cms" and $ext != "" then
+        # "WordPress 6.4.2", "Joomla! 4.2.0", ...
+        ($ext | capture("^(?<n>.+?)[[:space:]]+(?<v>[0-9][^[:space:]]*)$")) as $c
+        | [$c.n, $c.v, $tid, $m, $url] | @tsv
+      elif $tid == "nginx-version" or $tid == "nginx-eol" then
+        ["Nginx", ($ext | ver_of), $tid, $m, $url] | @tsv
+      elif $tid == "php-detect" then
+        ["PHP", ($ext | ver_of), $tid, $m, $url] | @tsv
+      elif $tid == "aspnet-version-detect" then
+        ["ASP.NET", ($ext | ver_of), $tid, $m, $url] | @tsv
+      else
+        ( if $m != "" then $m
+          elif $product != "" then $product
+          else ($tid | tid_name)
+          end ) as $name
+        | select($name != "" and (($name != $tid) or ($ext != "")))
+        | [$name, (if $ext != "" then ($ext | ver_of) else "" end), $tid, $m, $url] | @tsv
+      end
+  ' "$NUCLEI_JSONL" 2>/dev/null || true)"
+
+  [[ -n "$rows" ]] || { log_verbose "nuclei JSONL had no technology mappings"; return 0; }
+
+  local name ver tid matcher url
+  while IFS=$'\t' read -r name ver tid matcher url; do
+    [[ -z "$name" ]] && continue
+    # Defence in depth: never treat a bare host/IP as a technology.
+    [[ "$name" == "$TARGET_HOST" || "$name" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && continue
+    case "${name,,}" in
+      http|https|info|low|medium|high|critical|unknown|version|tech-detect) continue ;;
+    esac
+    # Vulnerability templates are not technology fingerprints. Their IDs and
+    # matcher names must never enter the technology inventory.
+    case "${tid,,}" in
+      cve-*|ghsa-*|cnvd-*|edb-*|*vulnerab*) continue ;;
+    esac
+    case "${name,,}" in
+      cve-*|ghsa-*|cnvd-*) continue ;;
+    esac
+    if version_found "$name" && [[ -z "$ver" ]]; then
+      continue
+    fi
+    record_finding "$(guess_category "$name")" "$name" "$ver" "nuclei" "deep" "" \
+      "template" "${tid}${matcher:+:$matcher}" "$name" "${url:-$TARGET_URL}"
+  done <<< "$rows"
+}
+
+stage_deep_nmap() {
+  log_stage "Stage 9  ·  nmap -sV (low-noise, last external tool)"
+  if (( NO_NMAP )); then
+    log_info "--no-nmap set — skipping nmap"
+    return 0
+  fi
+  if [[ "$MODE" == "passive" ]]; then
+    log_info "passive mode — skipping nmap"
+    return 0
+  fi
+  if ! have_cmd nmap; then
+    log_warn "nmap skipped (optional): install nmap"
+    return 0
+  fi
+  if ! any_unresolved; then
+    log_info "All known technologies already have versions — skipping nmap"
+    return 0
+  fi
+
+  detect_waf
+  if ! confirm_nmap; then
+    log_warn "nmap skipped by operator / WAF policy"
+    return 0
+  fi
+
+  local scan_delay="${DELAY_SECS:-1}"
+  (( scan_delay < 1 )) && scan_delay=1
+  # Prefer the explicit target port, then the usual web ports. -Pn avoids
+  # treating a filtered host-discovery probe as "host down".
+  local ports="80,443,8080,8443"
+  if [[ "$TARGET_PORT" =~ ^[0-9]+$ ]]; then
+    case ",$ports," in
+      *",$TARGET_PORT,"*) ;;
+      *) ports="${TARGET_PORT},${ports}" ;;
+    esac
+  fi
+  local nmap_out="$VERS_TMPDIR/nmap.txt"
+  log_warn "Running low-noise nmap: -T2 -Pn --max-retries 1 --scan-delay ${scan_delay}s -p ${ports} (no OS detect, no default NSE)"
+  if ! run_timed nmap -sV -Pn -T2 --max-retries 1 --scan-delay "${scan_delay}s" \
+       -p "$ports" --version-intensity 2 \
+       --script http-server-header \
+       -oN "$nmap_out" "$TARGET_HOST" >/dev/null 2>"$VERS_TMPDIR/nmap.err"; then
+    log_warn "nmap exited non-zero — parsing any partial output"
+  fi
+  [[ -s "$nmap_out" ]] || { log_warn "nmap produced no output"; return 0; }
+
+  local line svc ver name
+  while IFS= read -r line; do
+    # PORT   STATE SERVICE VERSION
+    # 443/tcp open  https   nginx 1.18.0
+    if [[ "$line" =~ ^[0-9]+/tcp ]]; then
+      svc="$(printf '%s' "$line" | awk '{print $3}')"
+      ver="$(printf '%s' "$line" | awk '{for(i=4;i<=NF;i++) printf (i==4?$i:" "$i); print ""}')"
+      name="$(printf '%s' "$ver" | sed -E 's/[[:space:]]+[0-9].*$//; s/[[:space:]]+\(.*$//')"
+      local num
+      num="$(printf '%s' "$ver" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+){0,3}' | head -n1 || true)"
+      [[ -z "$name" ]] && name="$svc"
+      case "$name" in
+        http|https|ssl|tcpwrapped|"") continue ;;
+      esac
+      record_finding "Web Server" "$name" "$num" "nmap" "deep" "" \
+        "service_banner" "$svc" "$line" "$TARGET_URL"
+    fi
+    if [[ "$line" =~ http-server-header: ]]; then
+      local hdr
+      hdr="$(printf '%s' "$line" | sed -E 's/.*http-server-header:[[:space:]]*//')"
+      name="$(printf '%s' "$hdr" | sed -E 's/[\/ ].*$//')"
+      ver="$(printf '%s' "$hdr" | sed -nE 's/^[^0-9]*([0-9]+(\.[0-9]+){0,4}).*/\1/p')"
+      [[ -n "$name" ]] && record_finding "Web Server" "$name" "$ver" "nmap" "deep" "" \
+        "header" "http-server-header" "$hdr" "$TARGET_URL"
+    fi
+  done < "$nmap_out"
+}
+
+# Custom fallback — ONLY in --mode deep, and only if versions are still missing.
+# Throttled curl/nc requests that provoke standard protocol errors so banners
+# and stack traces (Apache/nginx/IIS/PHP/Tomcat/Express) can be parsed.
+stage_deep_error_provocation() {
+  log_stage "Stage 10  ·  Custom fallback (error-provocation engine)"
+  if [[ "$MODE" != "deep" ]]; then
+    log_info "Error-provocation engine runs only in --mode deep — skipping"
+    return 0
+  fi
+  if ! any_unresolved; then
+    log_info "All known technologies already have versions — skipping fallback"
+    return 0
+  fi
+  log_warn "Deep fallback sends malformed / unsupported HTTP to extract version banners from error pages. Authorized targets only."
+
+  local url="$(first_live_url)"
+  local body="$VERS_TMPDIR/fallback.body"
+  local hdrs="$VERS_TMPDIR/fallback.hdr"
+  local combined="$VERS_TMPDIR/fallback.combined"
+  : > "$combined"
+
+  _fallback_curl() {
+    stage_delay
+    run_timed curl -sS -k -D "$hdrs" -o "$body" --max-time "$TIMEOUT_SECS" "$@" >/dev/null 2>/dev/null || true
+    { cat "$hdrs" 2>/dev/null; printf '\n'; cat "$body" 2>/dev/null; } >> "$combined"
+  }
+
+  # a) Unsupported methods
+  local method
+  for method in TRACK DEBUG INVALIDMETHOD; do
+    log_verbose "Fallback method $method"
+    _fallback_curl -X "$method" "$url"
+  done
+
+  # b) Oversized request header (10,000 A's) — typically 400 / Request Header Too Large
+  log_verbose "Fallback oversized header"
+  local oversized
+  oversized="$(head -c 10000 /dev/zero | tr '\0' 'A')"
+  _fallback_curl -H "X-Vers-Audit: ${oversized}" "$url"
+
+  # c) Malformed paths that often surface backend error pages
+  local path
+  for path in '/%ff/' '/%00' '/%00/'; do
+    log_verbose "Fallback path $path"
+    _fallback_curl "${url%/}${path}"
+  done
+
+  # Optional nc banner grab on 80/443 if still unresolved and nc exists (throttled)
+  if have_cmd nc && any_unresolved; then
+    stage_delay
+    log_verbose "Fallback nc HTTP/1.0 probe (port 80)"
+    printf 'GET / HTTP/1.0\r\nHost: %s\r\n\r\n' "$TARGET_HOST" \
+      | run_timed nc -w "$TIMEOUT_SECS" "$TARGET_HOST" 80 >> "$combined" 2>/dev/null || true
+  fi
+
+  _extract_versions_from_errors "$combined"
+}
+
+_extract_versions_from_errors() {
+  local file="$1"
+  [[ -s "$file" ]] || return 0
+  local blob
+  blob="$(cat "$file")"
+
+  # Server / X-Powered-By / X-AspNet-Version headers
+  local line name ver
+  while IFS= read -r line; do
+    case "${line,,}" in
+      server:*|x-powered-by:*|x-aspnet-version:*|x-runtime:*)
+        local val="${line#*:}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        name="$(printf '%s' "$val" | sed -E 's/[\/ ].*$//')"
+        ver="$(printf '%s' "$val" | sed -nE 's/^[^0-9]*([0-9]+(\.[0-9]+){0,4}).*/\1/p')"
+        [[ -n "$name" ]] && record_finding "$(guess_category "$name")" "$name" "$ver" "fallback-curl" "deep" "" \
+          "header" "${line%%:*}" "$val" "$TARGET_URL"
+        ;;
+    esac
+  done <<< "$blob"
+
+  # Body fingerprints
+  _pair_from_regex "$blob" 'Apache/([0-9]+\.[0-9]+(\.[0-9]+)?)' 'Apache' 'Web Server'
+  _pair_from_regex "$blob" 'nginx/([0-9]+\.[0-9]+(\.[0-9]+)?)' 'Nginx' 'Web Server'
+  _pair_from_regex "$blob" 'Microsoft-IIS/([0-9]+\.[0-9]+)' 'IIS' 'Web Server'
+  _pair_from_regex "$blob" 'PHP/([0-9]+\.[0-9]+(\.[0-9]+)?)' 'PHP' 'Language / Runtime'
+  _pair_from_regex "$blob" 'Apache Tomcat/([0-9]+\.[0-9]+(\.[0-9]+)?)' 'Tomcat' 'Web Server'
+  _pair_from_regex "$blob" 'Tomcat/([0-9]+\.[0-9]+(\.[0-9]+)?)' 'Tomcat' 'Web Server'
+  _pair_from_regex "$blob" 'Express[/ ]([0-9]+\.[0-9]+(\.[0-9]+)?)' 'Express' 'Language / Runtime'
+  _pair_from_regex "$blob" 'OpenSSL/([0-9]+\.[0-9]+\.[0-9]+[a-z]?)' 'OpenSSL' 'Library'
+  _pair_from_regex "$blob" 'LiteSpeed/([0-9]+\.[0-9]+(\.[0-9]+)?)' 'LiteSpeed' 'Web Server'
+}
+
+_pair_from_regex() {
+  local blob="$1" re="$2" tech="$3" cat="$4"
+  local ver
+  ver="$(printf '%s' "$blob" | grep -oE "$re" | head -n1 | grep -oE '[0-9]+\.[0-9]+([.][0-9]+[a-z]?)?' || true)"
+  [[ -n "$ver" ]] && record_finding "$cat" "$tech" "$ver" "fallback-curl" "deep" "" \
+    "body_regex" "$tech" "$ver" "$TARGET_URL"
+}
+
+# =============================================================================
+# CMS router + scanners (deep-dive, conditional, never brute-force)
+# =============================================================================
+cms_allow_intrusive() {
+  if (( WAF_DETECTED )) && (( ! FORCE_INTRUSIVE )); then
+    log_warn "WAF detected — skipping intrusive CMS enumeration (plugins/themes/users). Re-run with --force-intrusive if authorized."
+    return 1
+  fi
+  return 0
+}
+
+_page_hints() {
+  local page="$1"
+  printf '%s' "$page" | grep -qiE 'wp-content|wp-includes|wp-json|name="generator"[^>]*wordpress' && printf 'wordpress\n'
+  printf '%s' "$page" | grep -qiE 'Drupal.settings|/sites/default/files|name="generator"[^>]*drupal' && printf 'drupal\n'
+  printf '%s' "$page" | grep -qiE '/administrator/|com_content|name="generator"[^>]*joomla' && printf 'joomla\n'
+  printf '%s' "$page" | grep -qiE 'moodle|theme/boost' && printf 'moodle\n'
+  printf '%s' "$page" | grep -qiE 'silverstripe|framework/silverstripe' && printf 'silverstripe\n'
+}
+
+route_cms_scanners() {
+  log_stage "CMS router  ·  conditional scanners"
+  if (( SKIP_CMS )); then
+    log_info "--skip-cms set — skipping CMS scanners"
+    return 0
+  fi
+
+  local hinted=()
+  local k
+  if (( ${#FINDINGS_VERSION[@]} > 0 )); then
+    for k in "${!FINDINGS_VERSION[@]}"; do
+      case "$(normalize_tech "$k")" in
+        WordPress) hinted+=("wordpress") ;;
+        Drupal) hinted+=("drupal") ;;
+        Joomla) hinted+=("joomla") ;;
+        Moodle) hinted+=("moodle") ;;
+        SilverStripe) hinted+=("silverstripe") ;;
+      esac
+    done
+  fi
+
+  local page
+  page="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
+  local h
+  while IFS= read -r h; do
+    [[ -n "$h" ]] && hinted+=("$h")
+  done < <(_page_hints "$page")
+
+  # Dedup
+  local uniq="" x
+  for x in "${hinted[@]+"${hinted[@]}"}"; do
+    [[ ",$uniq," == *",$x,"* ]] || uniq+="${uniq:+,}$x"
+  done
+  IFS=',' read -r -a hinted <<< "$uniq"
+
+  if (( ${#hinted[@]} == 0 )); then
+    log_info "No CMS hints from prior stages or HTML — CMS scanners not launched"
+    _cms_lightweight_confirm "$page"
+    return 0
+  fi
+  log_info "CMS hints: ${hinted[*]}"
+
+  local cms
+  for cms in "${hinted[@]}"; do
+    case "$cms" in
+      wordpress)
+        stage_cms_wpscan
+        stage_cms_cmsmap
+        ;;
+      drupal|moodle)
+        stage_cms_droopescan "$cms"
+        stage_cms_cmsmap
+        ;;
+      joomla)
+        stage_cms_droopescan "joomla"
+        stage_cms_cmsmap
+        stage_cms_joomscan
+        ;;
+      silverstripe)
+        stage_cms_droopescan "silverstripe"
+        ;;
+    esac
+  done
+  _cms_lightweight_confirm "$page"
+}
+
+_cms_lightweight_confirm() {
+  local page="${1:-}"
+  [[ -z "$page" ]] && page="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
+
+  local gen
+  gen="$(printf '%s' "$page" | grep -oiE '<meta[^>]+name=["'\'']generator["'\''][^>]*>' | grep -oiE 'content=["'\''][^"'\'']+' | sed -E 's/content=["'\'']//i' | head -n1 || true)"
+  if [[ "$gen" =~ WordPress[[:space:]]+([0-9.]+) ]]; then
+    record_finding "CMS" "WordPress" "${BASH_REMATCH[1]}" "meta-generator" "deep" "" \
+      "meta_generator" "generator" "$gen" "$TARGET_URL"
+  elif [[ "$gen" =~ Drupal[[:space:]]+([0-9.]+) ]]; then
+    record_finding "CMS" "Drupal" "${BASH_REMATCH[1]}" "meta-generator" "deep" "" \
+      "meta_generator" "generator" "$gen" "$TARGET_URL"
+  elif [[ "$gen" =~ Joomla[[:space:]]*\(?([0-9.]+) ]]; then
+    record_finding "CMS" "Joomla" "${BASH_REMATCH[1]}" "meta-generator" "deep" "" \
+      "meta_generator" "generator" "$gen" "$TARGET_URL"
+  fi
+
+  local verq name
+  while IFS= read -r verq; do
+    [[ -z "$verq" ]] && continue
+    name="$(printf '%s' "$verq" | cut -d'|' -f1)"
+    local v
+    v="$(printf '%s' "$verq" | cut -d'|' -f2)"
+    [[ -n "$name" && -n "$v" ]] && record_finding "JavaScript" "$name" "$v" "asset-ver" "deep" "" \
+      "asset_query" "$name" "$verq" "$TARGET_URL"
+  done < <(printf '%s' "$page" | grep -oiE '[a-z0-9._-]+\.(js|css)\?ver=[0-9.]+' \
+      | sed -E 's/\.(js|css)\?ver=/|/; s|.*/||' | sort -u || true)
+
+  stage_delay
+  local readme
+  readme="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+    "${TARGET_URL%/}/readme.html" 2>/dev/null || true)"
+  if printf '%s' "$readme" | grep -qi 'wordpress'; then
+    local wv
+    wv="$(printf '%s' "$readme" | grep -oiE 'version[[:space:]]+[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 | grep -oE '[0-9]+(\.[0-9]+)+' || true)"
+    [[ -n "$wv" ]] && record_finding "CMS" "WordPress" "$wv" "readme.html" "deep" "" \
+      "readme" "readme.html" "$wv" "${TARGET_URL%/}/readme.html"
+  fi
+
+  stage_delay
+  local feed
+  feed="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+    "${TARGET_URL%/}/feed/" 2>/dev/null || true)"
+  if [[ "$feed" =~ WordPress.com ]] || [[ "$feed" =~ generator.*WordPress ]]; then
+    local fv
+    fv="$(printf '%s' "$feed" | grep -oiE 'wordpress\.org/\?v=[0-9.]+' | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1 || true)"
+    [[ -z "$fv" ]] && fv="$(printf '%s' "$feed" | grep -oiE 'v=[0-9]+\.[0-9.]+' | grep -oE '[0-9.]+' | head -n1 || true)"
+    [[ -n "$fv" ]] && record_finding "CMS" "WordPress" "$fv" "rss-generator" "deep" "" \
+      "rss_generator" "feed" "$fv" "${TARGET_URL%/}/feed/"
+  fi
+
+  local srcs n
+  srcs="${FINDINGS_SOURCES[WordPress]:-}"
+  if [[ -n "$srcs" && "${FINDINGS_CONFIDENCE[WordPress]:-}" == "Exact" ]]; then
+    n="$(printf '%s' "$srcs" | awk -F', ' '{print NF}')"
+    if (( n > 1 )); then
+      log_ok "WordPress ${FINDINGS_VERSION[WordPress]} confirmed by ${n} sources"
+    fi
+  fi
+}
+
+stage_cms_wpscan() {
+  log_stage "CMS  ·  WPScan"
+  if ! have_cmd wpscan; then
+    log_warn "WPScan skipped (optional): gem install wpscan"
+    return 0
+  fi
+  if version_found "WordPress"; then
+    log_verbose "WordPress core already Exact — still enumerating plugins/themes if allowed"
+  fi
+  local token="${WPSCAN_TOKEN:-${WPSCAN_API_TOKEN:-}}"
+  if [[ -z "$token" ]]; then
+    log_warn "WPSCAN_API_TOKEN / --wpscan-token not set — vulnerability data will be limited"
+  fi
+  local json="$VERS_TMPDIR/wpscan.json"
+  local args=(--url "$(first_live_url)" --random-user-agent --no-update --format json --output "$json")
+  [[ -n "$token" ]] && args+=(--api-token "$token")
+  if cms_allow_intrusive; then
+    args+=(--enumerate vp,vt,u1-5)
+  else
+    log_info "WPScan running in version-only mode (no plugin/theme/user enumeration)"
+  fi
+  local old_t="$TIMEOUT_SECS"
+  TIMEOUT_SECS="$(cms_timeout)"
+  run_timed wpscan "${args[@]}" >/dev/null 2>"$VERS_TMPDIR/wpscan.err" || true
+  TIMEOUT_SECS="$old_t"
+  [[ -s "$json" ]] || { log_warn "WPScan produced no JSON"; return 0; }
+
+  local core conf vconf=""
+  core="$(jq -r '.version.number // empty' "$json" 2>/dev/null || true)"
+  conf="$(jq -r '.version.confidence // empty' "$json" 2>/dev/null || true)"
+  if [[ -n "$core" ]]; then
+    if [[ "${conf:-100}" =~ ^[0-9]+$ ]] && (( conf < 70 )); then
+      vconf="low"
+    fi
+    record_finding "CMS" "WordPress" "$core" "wpscan" "deep" "Exact" \
+      "cms_version" ".version.number" "$core" "$(first_live_url)" "$vconf"
+  else
+    record_finding "CMS" "WordPress" "" "wpscan" "deep" "Unknown"
+  fi
+
+  local rows
+  rows="$(jq -r '
+    (.plugins // {}) | to_entries[] |
+    [.key,
+     (.value.version.number // ""),
+     ((.value.vulnerabilities // []) | length | tostring),
+     ([.value.vulnerabilities[]?
+       | ((.references.cve // [])[]?), ((.references.ghsa // [])[]?)]
+      | map(select(. != null and . != "")) | unique | join(","))] | @tsv
+  ' "$json" 2>/dev/null || true)"
+  local slug ver vn ids
+  while IFS=$'\t' read -r slug ver vn ids; do
+    [[ -z "$slug" ]] && continue
+    record_finding "CMS Plugin" "WP plugin ${slug}" "$ver" "wpscan" "deep" "" \
+      "plugin" "$slug" "${slug}@${ver:-unknown}" "$(first_live_url)"
+    [[ "${vn:-0}" =~ ^[1-9] ]] && mark_vulnerable "WP plugin ${slug}" "wpscan" "$vn" "$ids" "$(first_live_url)"
+  done <<< "$rows"
+
+  rows="$(jq -r '
+    (.themes // {}) | to_entries[] |
+    [.key,
+     (.value.version.number // ""),
+     ((.value.vulnerabilities // []) | length | tostring),
+     ([.value.vulnerabilities[]?
+       | ((.references.cve // [])[]?), ((.references.ghsa // [])[]?)]
+      | map(select(. != null and . != "")) | unique | join(","))] | @tsv
+  ' "$json" 2>/dev/null || true)"
+  while IFS=$'\t' read -r slug ver vn ids; do
+    [[ -z "$slug" ]] && continue
+    record_finding "CMS Theme" "WP theme ${slug}" "$ver" "wpscan" "deep" "" \
+      "theme" "$slug" "${slug}@${ver:-unknown}" "$(first_live_url)"
+    [[ "${vn:-0}" =~ ^[1-9] ]] && mark_vulnerable "WP theme ${slug}" "wpscan" "$vn" "$ids" "$(first_live_url)"
+  done <<< "$rows"
+}
+
+stage_cms_droopescan() {
+  local cms="${1:-}"
+  log_stage "CMS  ·  Droopescan ${cms:-autodetect}"
+  if ! have_cmd droopescan; then
+    log_warn "Droopescan skipped (optional): pip install droope-scan"
+    return 0
+  fi
+  local json="$VERS_TMPDIR/droopescan.json"
+  local url="$(first_live_url)"
+  local old_t="$TIMEOUT_SECS"
+  TIMEOUT_SECS="$(cms_timeout)"
+  if [[ -n "$cms" ]]; then
+    run_timed droopescan scan "$cms" -u "$url" -o json > "$json" 2>"$VERS_TMPDIR/droopescan.err" || true
+  else
+    run_timed droopescan scan -u "$url" -o json > "$json" 2>"$VERS_TMPDIR/droopescan.err" || true
+  fi
+  TIMEOUT_SECS="$old_t"
+  [[ -s "$json" ]] || { log_warn "Droopescan produced no JSON"; return 0; }
+
+  local name ver_low
+  name="$(jq -r '.cms_name // .cms // .type // empty' "$json" 2>/dev/null || true)"
+  [[ -z "$name" && -n "$cms" ]] && name="$cms"
+  ver_low="$(jq -r '
+    .version.version // .version // .versions[0] // empty
+    | if type=="object" then .version // .number // empty else . end
+  ' "$json" 2>/dev/null || true)"
+
+  # Ranges often look like "7.50-7.59" or a JSON array of candidates. When
+  # several candidates exist, report the span between the lowest and highest
+  # rather than silently picking one of them.
+  local range
+  range="$(jq -r '
+    def span($v):
+      ($v | map(select(type == "string" and . != "")))
+      | if length > 1 then
+          (sort_by(split(".") | map(tonumber? // 0))) as $s
+          | "\($s[0])-\($s[-1])"
+        elif length == 1 then .[0]
+        else empty end;
+    if ((.possible_versions // []) | type) == "array" and ((.possible_versions // []) | length) > 0 then
+      span(.possible_versions)
+    elif ((.versions // []) | type) == "array" and ((.versions // []) | length) > 0 then
+      span(.versions)
+    elif (.version.version // empty) != "" then .version.version
+    elif (.version | type) == "string" then .version
+    else empty end
+  ' "$json" 2>/dev/null || true)"
+
+  if [[ "$range" == *-* && "$range" != "$ver_low" ]]; then
+    record_finding "CMS" "${name:-$cms}" "$range" "droopescan" "deep" "Range" \
+      "cms_version_range" "possible_versions" "$range" "$url"
+  elif [[ -n "$ver_low" ]]; then
+    record_finding "CMS" "${name:-$cms}" "$ver_low" "droopescan" "deep" "" \
+      "cms_version" "version" "$ver_low" "$url"
+  else
+    record_finding "CMS" "${name:-$cms}" "" "droopescan" "deep" "Unknown"
+  fi
+}
+
+stage_cms_cmsmap() {
+  log_stage "CMS  ·  CMSmap"
+  if (( CMSMAP_RAN )); then
+    log_verbose "CMSmap already executed this run"
+    return 0
+  fi
+  CMSMAP_RAN=1
+  if ! have_cmd cmsmap; then
+    log_warn "CMSmap skipped (optional): git clone https://github.com/dionach/CMSmap"
+    return 0
+  fi
+  if ! cms_allow_intrusive; then
+    log_info "CMSmap skipped under WAF policy (needs --force-intrusive)"
+    return 0
+  fi
+  local out="$VERS_TMPDIR/cmsmap.txt"
+  local url
+  url="$(first_live_url)"
+  local old_t="$TIMEOUT_SECS"
+  TIMEOUT_SECS="$(cms_timeout)"
+  # Non-interactive; never pass user/password lists.
+  run_timed cmsmap -t "$url" -o "$out" >/dev/null 2>"$VERS_TMPDIR/cmsmap.err" || true
+  TIMEOUT_SECS="$old_t"
+  [[ -s "$out" ]] || { log_verbose "CMSmap produced no output file"; return 0; }
+
+  local line cms="" ver="" plugin="" plugin_tech=""
+  while IFS= read -r line; do
+    if [[ "$line" =~ (WordPress|Joomla|Drupal|Moodle) ]]; then
+      cms="$(printf '%s' "$line" | grep -oiE 'WordPress|Joomla|Drupal|Moodle' | head -n1)"
+    fi
+    if [[ "$line" =~ [Vv]ersion[:[:space:]]+([0-9]+\.[0-9]+([.][0-9]+)?) ]]; then
+      ver="${BASH_REMATCH[1]}"
+      [[ -n "$cms" ]] && record_finding "CMS" "$cms" "$ver" "cmsmap" "deep" "" \
+        "cms_version" "Version" "$line" "$url"
+    fi
+    if [[ "$line" =~ [Pp]lugin[:[:space:]]+([^[:space:]]+) ]]; then
+      plugin="${BASH_REMATCH[1]}"
+      # Use the same names as the dedicated CMS scanners so the same plugin
+      # does not appear twice under two different spellings.
+      plugin_tech="$plugin"
+      case "${cms,,}" in
+        wordpress) plugin_tech="WP plugin ${plugin}" ;;
+        joomla)    plugin_tech="Joomla ${plugin}" ;;
+        drupal)    plugin_tech="Drupal ${plugin}" ;;
+      esac
+      local pv
+      pv="$(printf '%s' "$line" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true)"
+      record_finding "CMS Plugin" "$plugin_tech" "$pv" "cmsmap" "deep" "" \
+        "plugin" "$plugin" "$line" "$url"
+    fi
+    if printf '%s' "$line" | grep -qiE 'outdated|vulnerable'; then
+      [[ -n "$cms" ]] && mark_vulnerable "$cms" "cmsmap" 1 "" "$url" "cmsmap reported outdated/vulnerable"
+      [[ -n "$plugin_tech" ]] && mark_vulnerable "$plugin_tech" "cmsmap" 1 "" "$url" "cmsmap reported outdated/vulnerable"
+    fi
+  done < "$out"
+}
+
+stage_cms_joomscan() {
+  log_stage "CMS  ·  JoomScan"
+  local out="$VERS_TMPDIR/joomscan.txt"
+  local old_t="$TIMEOUT_SECS"
+  TIMEOUT_SECS="$(cms_timeout)"
+  local url="$(first_live_url)"
+  if have_cmd joomscan; then
+    run_timed joomscan -u "$url" > "$out" 2>"$VERS_TMPDIR/joomscan.err" || true
+  elif have_cmd joomscan.pl; then
+    run_timed joomscan.pl -u "$url" > "$out" 2>"$VERS_TMPDIR/joomscan.err" || true
+  elif [[ -x /usr/share/joomscan/joomscan.pl ]]; then
+    run_timed perl /usr/share/joomscan/joomscan.pl -u "$url" > "$out" 2>"$VERS_TMPDIR/joomscan.err" || true
+  else
+    TIMEOUT_SECS="$old_t"
+    log_warn "JoomScan skipped (optional): apt install joomscan  or git clone OWASP JoomScan"
+    return 0
+  fi
+  TIMEOUT_SECS="$old_t"
+  [[ -s "$out" ]] || { log_warn "JoomScan produced no output"; return 0; }
+
+  local line ver
+  while IFS= read -r line; do
+    if [[ "$line" =~ [Vv]ersion[:[:space:]]+([0-9]+\.[0-9]+([.][0-9]+)?) ]]; then
+      ver="${BASH_REMATCH[1]}"
+      record_finding "CMS" "Joomla" "$ver" "joomscan" "deep" "" \
+        "cms_version" "Version" "$line" "$url"
+    fi
+    if printf '%s' "$line" | grep -qiE 'firewall|waf'; then
+      WAF_DETECTED=1
+      WAF_EVIDENCE="${WAF_EVIDENCE:+$WAF_EVIDENCE; }joomscan firewall hint"
+      log_warn "JoomScan reported a firewall/WAF"
+    fi
+    if [[ "$line" =~ [Cc]omponent[:[:space:]]+([^[:space:]]+) ]]; then
+      local comp="${BASH_REMATCH[1]}"
+      local cv
+      cv="$(printf '%s' "$line" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true)"
+      record_finding "CMS Plugin" "Joomla ${comp}" "$cv" "joomscan" "deep" "" \
+        "component" "$comp" "$line" "$url"
+    fi
+  done < "$out"
+}
+
+stage_deep_fingerprints() {
+  log_stage "Stage  ·  static asset fingerprints (fingerprints.db)"
+  if ! any_unresolved && [[ "${FINDINGS_CONFIDENCE[WordPress]:-}" == "Exact" ]]; then
+    log_verbose "Exact versions already present — still hashing known paths if a DB exists"
+  fi
+  [[ -f "$FINGERPRINTS_DB" ]] || { log_warn "fingerprints.db not found at $FINGERPRINTS_DB — skipping hash map (file is optional/extensible)"; return 0; }
+
+  local algo hash path tech ver bodyfile got
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ -z "${line// /}" ]] && continue
+    algo="$(printf '%s' "$line" | awk '{print $1}')"
+    hash="$(printf '%s' "$line" | awk '{print $2}')"
+    path="$(printf '%s' "$line" | awk '{print $3}')"
+    tech="$(printf '%s' "$line" | awk '{print $4}')"
+    ver="$(printf '%s' "$line" | awk '{print $5}')"
+    [[ -z "$path" || -z "$hash" ]] && continue
+    version_found "$tech" && continue
+    stage_delay
+    bodyfile="$VERS_TMPDIR/fp.body"
+    if ! run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+         -o "$bodyfile" "${TARGET_URL%/}${path}" 2>/dev/null; then
+      continue
+    fi
+    [[ -s "$bodyfile" ]] || continue
+    case "${algo,,}" in
+      sha256) got="$(sha256sum "$bodyfile" 2>/dev/null | awk '{print $1}')" ;;
+      sha1)   got="$(sha1sum "$bodyfile" 2>/dev/null | awk '{print $1}')" ;;
+      md5)    got="$(md5sum "$bodyfile" 2>/dev/null | awk '{print $1}')" ;;
+      *) continue ;;
+    esac
+    if [[ "${got,,}" == "${hash,,}" ]]; then
+      # A byte-for-byte asset match is a direct version assertion, not an
+      # inferred guess.
+      record_finding "$(guess_category "$tech")" "$tech" "$ver" "fingerprints.db" "deep" "Exact" \
+        "asset_hash" "$path" "${algo}:${hash}" "${TARGET_URL%/}${path}"
+    fi
+  done < "$FINGERPRINTS_DB"
+}
+
+# =============================================================================
+# Output
+# =============================================================================
+print_banner() {
+  cat >&2 <<EOF
+${C_BOLD}${C_CYAN}
+  ██╗   ██╗███████╗██████╗ ███████╗
+  ██║   ██║██╔════╝██╔══██╗██╔════╝
+  ██║   ██║█████╗  ██████╔╝███████╗
+  ╚██╗ ██╔╝██╔══╝  ██╔══██╗╚════██║
+   ╚████╔╝ ███████╗██║  ██║███████║
+    ╚═══╝  ╚══════╝╚═╝  ╚═╝╚══════╝  ${SCRIPT_VERSION}
+${C_RESET}${C_YELLOW}Use only on systems you own or have written permission to test.${C_RESET}
+EOF
+}
+
+print_table() {
+  printf '\n%s%sResolved technology versions%s\n' "$C_BOLD" "$C_WHITE" "$C_RESET"
+  printf '%s\n' "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+  local fmt="%-16s  %-24s  %-18s  %-7s  %-9s  %-9s  %-4s  %-24s\n"
+  printf "$fmt" "[Category]" "[Technology]" "[Version]" "[Type]" "[VerConf]" "[DetConf]" "[CPE]" "[Top sources]"
+  printf '%s\n' "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+
+  if (( ${#FINDINGS_VERSION[@]} == 0 )); then
+    log_warn "No technologies recorded"
+    return 0
+  fi
+
+  local tech cat ver srcs vtype vconf dconf ready color nsrc
+  local keys
+  keys="$(sorted_finding_keys "$SHOW_UNRESOLVED")"
+  if [[ -z "$keys" ]]; then
+    log_warn "No versioned technologies. Use --show-unresolved to inspect name-only detections."
+    return 0
+  fi
+
+  while IFS= read -r tech; do
+    [[ -z "$tech" ]] && continue
+    cat="${FINDINGS_CATEGORY[$tech]:-Technology}"
+    ver="${FINDINGS_VERSION[$tech]:-Unknown}"
+    vtype="${FINDINGS_CONFIDENCE[$tech]:-Unknown}"
+    vconf="${FINDINGS_VERSION_CONFIDENCE[$tech]:-none}"
+    dconf="${FINDINGS_DETECTION_CONFIDENCE[$tech]:-none}"
+    ready="${FINDINGS_CPE_READY[$tech]:-0}"
+    # Hard cap: never show more than two source tools in the report.
+    srcs="$(top_sources "$tech" 2)"
+    nsrc="$(all_sources "$tech" | awk -F', ' 'NF {print NF}' | head -n1)"
+
+    case "$vtype" in
+      Exact) color="$C_GREEN" ;;
+      Major) color="$C_YELLOW" ;;
+      Range) color="$C_CYAN" ;;
+      *)     color="$C_RED"; ver="Unknown" ;;
+    esac
+    if [[ "$vtype" == "Exact" && "${nsrc:-0}" -gt 1 ]]; then
+      ver="${ver} (n=${nsrc})"
+    fi
+    if [[ "${FINDINGS_VULN[$tech]:-0}" == "1" ]]; then
+      ver="${ver}  VULN"
+    fi
+    if [[ "${FINDINGS_CONFLICT[$tech]:-0}" == "1" ]]; then
+      ver="${ver}  !conflict"
+    fi
+    printf "%s" "$color"
+    printf "$fmt" "$cat" "$tech" "$ver" "$vtype" "$vconf" "$dconf" \
+      "$( (( ready )) && printf 'yes' || printf '-' )" "${srcs:--}"
+    printf "%s" "$C_RESET"
+  done <<< "$keys"
+  printf '%s\n' "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+
+  local hidden
+  hidden="$(unknown_count)"
+  if (( ! SHOW_UNRESOLVED && hidden > 0 )); then
+    printf '%s(%s name-only technologies hidden; use --show-unresolved)%s\n' \
+      "$C_DIM" "$hidden" "$C_RESET"
+  fi
+}
+
+print_summary() {
+  local total=0 exact=0 major=0 range=0 unknown=0 vuln=0 conflict=0 cpe_ready=0
+  local k
+  if (( ${#FINDINGS_VERSION[@]} > 0 )); then
+    for k in "${!FINDINGS_VERSION[@]}"; do
+      ((total++)) || true
+      case "${FINDINGS_CONFIDENCE[$k]:-Unknown}" in
+        Exact) ((exact++)) || true ;;
+        Major) ((major++)) || true ;;
+        Range) ((range++)) || true ;;
+        *)     ((unknown++)) || true ;;
+      esac
+      [[ "${FINDINGS_VULN[$k]:-0}" == "1" ]] && ((vuln++)) || true
+      [[ "${FINDINGS_CONFLICT[$k]:-0}" == "1" ]] && ((conflict++)) || true
+      [[ "${FINDINGS_CPE_READY[$k]:-0}" == "1" ]] && ((cpe_ready++)) || true
+    done
+  fi
+  printf '%sSummary:%s  %s technologies  ·  %s%s exact%s  ·  %s%s major%s  ·  %s%s range%s  ·  %s%s unknown%s  ·  %s%s CPE-ready%s  ·  %s%s vulnerable%s  ·  %s%s conflict%s\n' \
+    "$C_BOLD" "$C_RESET" \
+    "$total" \
+    "$C_GREEN" "$exact" "$C_RESET" \
+    "$C_YELLOW" "$major" "$C_RESET" \
+    "$C_CYAN" "$range" "$C_RESET" \
+    "$C_RED" "$unknown" "$C_RESET" \
+    "$C_GREEN" "$cpe_ready" "$C_RESET" \
+    "$C_RED" "$vuln" "$C_RESET" \
+    "$C_RED" "$conflict" "$C_RESET"
+}
+
+# Build the aggregated per-technology JSON array used by every export.
+build_technologies_json() {
+  local arr="[]" tech
+  while IFS= read -r tech; do
+    [[ -z "$tech" ]] && continue
+    local top all ev seen range vtype vconf dconf ready reason cpe23
+    top="$(top_sources "$tech" 2)"
+    all="$(all_sources "$tech")"
+    ev="${FINDINGS_EVIDENCE_JSON[$tech]:-[]}"
+    seen="${FINDINGS_VERSIONS_SEEN[$tech]:-}"
+    range="${FINDINGS_RANGE[$tech]:-}"
+    vtype="${FINDINGS_CONFIDENCE[$tech]:-Unknown}"
+    vconf="${FINDINGS_VERSION_CONFIDENCE[$tech]:-none}"
+    dconf="${FINDINGS_DETECTION_CONFIDENCE[$tech]:-none}"
+    ready="${FINDINGS_CPE_READY[$tech]:-0}"
+    reason="${FINDINGS_CPE_REASON[$tech]:-}"
+    cpe23="${FINDINGS_CPE23[$tech]:-}"
+
+    arr="$(jq -c \
+      --arg cat "${FINDINGS_CATEGORY[$tech]:-Technology}" \
+      --arg name "$tech" \
+      --arg vendor "${FINDINGS_VENDOR[$tech]:-}" \
+      --arg product "${FINDINGS_PRODUCT[$tech]:-}" \
+      --arg ver "${FINDINGS_VERSION[$tech]:-Unknown}" \
+      --arg vtype "$vtype" \
+      --arg vconf "$vconf" \
+      --arg dconf "$dconf" \
+      --arg range "$range" \
+      --arg primary "${FINDINGS_PRIMARY_SOURCE[$tech]:-}" \
+      --arg top "$top" \
+      --arg all "$all" \
+      --arg stage "${FINDINGS_STAGE[$tech]:-}" \
+      --arg vcount "${FINDINGS_VULN_COUNT[$tech]:-0}" \
+      --arg vids "${FINDINGS_VULN_IDS[$tech]:-}" \
+      --arg vdetail "${FINDINGS_VULN_DETAIL[$tech]:-}" \
+      --arg cdetail "${FINDINGS_CONFLICT_DETAIL[$tech]:-}" \
+      --arg cversions "${FINDINGS_CONFLICT_VERSIONS[$tech]:-}" \
+      --argjson evidence "$ev" \
+      --arg ready "$ready" \
+      --arg reason "$reason" \
+      --arg cpe23 "$cpe23" \
+      --arg cpe_type "${FINDINGS_CPE_TYPE[$tech]:-a}" \
+      --arg cpe_vendor "${FINDINGS_CPE_VENDOR[$tech]:-}" \
+      --arg cpe_product "${FINDINGS_CPE_PRODUCT[$tech]:-}" \
+      --arg ecosystem "${FINDINGS_ECOSYSTEM[$tech]:-}" \
+      --arg package "${FINDINGS_PACKAGE[$tech]:-}" \
+      --arg seen "$seen" \
+      --arg vuln "${FINDINGS_VULN[$tech]:-0}" \
+      --arg conflict "${FINDINGS_CONFLICT[$tech]:-0}" \
+      '. + [{
+        category: $cat,
+        technology: $name,
+        vendor: $vendor,
+        product: $product,
+        version: $ver,
+        version_type: $vtype,
+        version_confidence: $vconf,
+        detection_confidence: $dconf,
+        has_version: ($vtype != "Unknown"),
+        confirmed_version: ($vtype == "Exact"),
+        resolved: ($vtype == "Exact" or $vtype == "Range"),
+        range: $range,
+        observed_versions: ($seen | if . == "" then [] else split("|") end),
+        primary_source: $primary,
+        sources: ($top | if . == "" then [] else split(", ") end),
+        all_sources: ($all | if . == "" then [] else split(", ") end),
+        source_count: ($all | if . == "" then 0 else (split(", ") | length) end),
+        stage: $stage,
+        evidence: $evidence,
+        vulnerable: ($vuln == "1"),
+        vulnerability_count: ($vcount | tonumber),
+        vulnerability_ids: ($vids | if . == "" then [] else split(",") end),
+        vulnerability_detail: $vdetail,
+        conflict: ($conflict == "1"),
+        conflict_detail: $cdetail,
+        conflict_versions: ($cversions | if . == "" then [] else split("|") end),
+        cpe: {
+          type: $cpe_type,
+          vendor: $cpe_vendor,
+          product: $cpe_product,
+          cpe23: $cpe23,
+          ready: ($ready == "1"),
+          reason: $reason
+        },
+        ecosystem: $ecosystem,
+        package: $package
+      }]' <<< "$arr")"
+  done < <(sorted_finding_keys 1)
+  if ! jq -e 'type == "array"' <<< "$arr" >/dev/null 2>&1; then
+    log_err "Failed to build the technologies JSON array"
+    return 1
+  fi
+  printf '%s' "$arr"
+}
+
+export_results() {
+  [[ -n "$ARTIFACTS_DIR" ]] || return 0
+  local generated techs cve_techs vulns rc=0
+  generated="$(date -u +%FT%TZ)"
+  [[ -n "$STARTED_AT" ]] || STARTED_AT="$generated"
+  FINISHED_AT="$generated"
+
+  if ! techs="$(build_technologies_json)"; then
+    log_err "Failed to build the technologies JSON array"
+    return 1
+  fi
+  if ! cve_techs="$(jq -c '[.[] | select(.cpe.ready == true)]' <<< "$techs")"; then
+    log_err "Failed to derive the CVE-ready subset"
+    return 1
+  fi
+
+  vulns="[]"
+  if [[ -s "$VULN_JSONL" ]]; then
+    if ! vulns="$(jq -s '.' "$VULN_JSONL")"; then
+      log_err "Failed to parse vulnerability records in $VULN_JSONL"
+      return 1
+    fi
+  fi
+
+  if [[ -n "$CVE_READY_FILE" ]]; then
+    if jq -n \
+      --arg schema "$SCHEMA_VERSION" \
+      --arg generated "$generated" \
+      --arg target "$TARGET_URL" \
+      --arg host "$TARGET_HOST" \
+      --argjson techs "$cve_techs" \
+      '{schema_version:$schema, generated_at:$generated, target:$target,
+        host:$host, count:($techs | length), technologies:$techs}' \
+      > "$CVE_READY_FILE"; then
+      log_ok "CVE-ready JSON written to $CVE_READY_FILE"
+    else
+      log_err "Failed to write CVE-ready JSON to $CVE_READY_FILE"
+      rc=1
+    fi
+  fi
+
+  [[ -n "$OUTPUT_FILE" ]] || return "$rc"
+  local ext="${OUTPUT_FILE##*.}"
+  if ! mkdir -p "$(dirname "$OUTPUT_FILE")"; then
+    log_err "Failed to create the output directory for $OUTPUT_FILE"
+    return 1
+  fi
+
+  if [[ "${ext,,}" == "json" ]]; then
+    local total exact major range unknown vuln_n conflict_n cpe_n
+    total="$(jq 'length' <<< "$techs")"
+    exact="$(jq '[.[] | select(.version_type == "Exact")] | length' <<< "$techs")"
+    major="$(jq '[.[] | select(.version_type == "Major")] | length' <<< "$techs")"
+    range="$(jq '[.[] | select(.version_type == "Range")] | length' <<< "$techs")"
+    unknown="$(jq '[.[] | select(.version_type == "Unknown")] | length' <<< "$techs")"
+    vuln_n="$(jq '[.[] | select(.vulnerable == true)] | length' <<< "$techs")"
+    conflict_n="$(jq '[.[] | select(.conflict == true)] | length' <<< "$techs")"
+    cpe_n="$(jq '[.[] | select(.cpe.ready == true)] | length' <<< "$techs")"
+
+    if jq -n \
+      --arg schema "$SCHEMA_VERSION" \
+      --arg tool "$SCRIPT_NAME" \
+      --arg version "$SCRIPT_VERSION" \
+      --arg generated "$generated" \
+      --arg started "$STARTED_AT" \
+      --arg finished "$FINISHED_AT" \
+      --arg target "$TARGET_URL" \
+      --arg host "$TARGET_HOST" \
+      --arg mode "$MODE" \
+      --arg artifacts "$ARTIFACTS_DIR" \
+      --argjson waf "$WAF_DETECTED" \
+      --argjson findings "$techs" \
+      --argjson vulnerabilities "$vulns" \
+      --argjson cve_ready "$cve_techs" \
+      --argjson total "$total" \
+      --argjson exact "$exact" \
+      --argjson major "$major" \
+      --argjson range "$range" \
+      --argjson unknown "$unknown" \
+      --argjson vuln "$vuln_n" \
+      --argjson conflict "$conflict_n" \
+      --argjson cpe "$cpe_n" \
+      '{
+        schema_version: $schema,
+        tool: $tool,
+        version: $version,
+        generated_at: $generated,
+        started_at: $started,
+        finished_at: $finished,
+        target: $target,
+        host: $host,
+        mode: $mode,
+        waf_detected: ($waf != 0),
+        artifacts: $artifacts,
+        technologies: $findings,
+        cve_ready: $cve_ready,
+        vulnerabilities: $vulnerabilities,
+        summary: {
+          technologies: $total,
+          exact_versions: $exact,
+          major_versions: $major,
+          range_versions: $range,
+          unknown_versions: $unknown,
+          with_version: (($total - $unknown)),
+          confirmed_versions: $exact,
+          unresolved: (($total - $exact)),
+          vulnerable: $vuln,
+          conflicts: $conflict,
+          cve_ready: $cpe
+        }
+      }' > "$OUTPUT_FILE"; then
+      log_ok "JSON written to $OUTPUT_FILE"
+    else
+      log_err "Failed to write JSON to $OUTPUT_FILE"
+      return 1
+    fi
+  else
+    if {
+      echo "Vers $SCRIPT_VERSION — patch-management audit"
+      echo "Schema:   $SCHEMA_VERSION"
+      echo "Target:   $TARGET_URL"
+      echo "Mode:     $MODE"
+      echo "Artifacts: $ARTIFACTS_DIR"
+      echo
+      printf '%-16s %-24s %-18s %-7s %-9s %-9s %-4s %-24s\n' \
+        "Category" "Technology" "Version" "Type" "VerConf" "DetConf" "CPE" "Top sources"
+      local tech
+      while IFS= read -r tech; do
+        [[ -z "$tech" ]] && continue
+        local ver="${FINDINGS_VERSION[$tech]:-Unknown}"
+        local vtype="${FINDINGS_CONFIDENCE[$tech]:-Unknown}"
+        local nsrc
+        nsrc="$(all_sources "$tech" | awk -F', ' 'NF {print NF}' | head -n1)"
+        [[ "$vtype" == "Exact" && "${nsrc:-0}" -gt 1 ]] && ver="${ver} (n=${nsrc})"
+        [[ "${FINDINGS_VULN[$tech]:-0}" == "1" ]] && ver="${ver} VULN"
+        [[ "${FINDINGS_CONFLICT[$tech]:-0}" == "1" ]] && ver="${ver} conflict"
+        printf '%-16s %-24s %-18s %-7s %-9s %-9s %-4s %-24s\n' \
+          "${FINDINGS_CATEGORY[$tech]:-Technology}" \
+          "$tech" "$ver" "$vtype" \
+          "${FINDINGS_VERSION_CONFIDENCE[$tech]:-none}" \
+          "${FINDINGS_DETECTION_CONFIDENCE[$tech]:-none}" \
+          "$( [[ "${FINDINGS_CPE_READY[$tech]:-0}" == "1" ]] && printf 'yes' || printf '-' )" \
+          "$(top_sources "$tech" 2)"
+      done < <(sorted_finding_keys "$SHOW_UNRESOLVED")
+    } > "$OUTPUT_FILE"; then
+      log_ok "TXT written to $OUTPUT_FILE"
+    else
+      log_err "Failed to write TXT to $OUTPUT_FILE"
+      rc=1
+    fi
+  fi
+  return "$rc"
+}
+
+# =============================================================================
+# main
+# =============================================================================
+main() {
+  parse_args "$@"
+  print_banner
+  validate_target
+  check_dependencies
+  setup_workspace
+  register_default_plugins
+
+  log_info "Pipeline start (timeout=${TIMEOUT_SECS}s delay=${DELAY_SECS}s)"
+
+  run_stage_list "${PASSIVE_STAGES[@]}"
+
+  if [[ "$MODE" == "passive" ]]; then
+    log_info "passive mode — probing and deep-dive stages skipped"
+  elif (( CMS_ONLY )); then
+    run_stage_list "${PROBING_STAGES[@]}"
+    log_info "--cms-only: running CMS router + fingerprints only"
+    route_cms_scanners
+    log_unresolved_snapshot "route_cms_scanners"
+    stage_deep_fingerprints
+    log_unresolved_snapshot "stage_deep_fingerprints"
+  else
+    run_stage_list "${PROBING_STAGES[@]}"
+    run_stage_list "${DEEP_STAGES[@]}"
+  fi
+
+  # Retire.js writes a hand-off table; import it even if an earlier phase
+  # failed or the retire stage was reached through --cms-only.
+  import_retire_results
+
+  print_table
+  print_summary
+  if ! export_results; then
+    log_err "Result export failed — see the messages above"
+    exit 1
+  fi
+  log_info "Artifacts kept in $ARTIFACTS_DIR"
+  log_info "Done"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
