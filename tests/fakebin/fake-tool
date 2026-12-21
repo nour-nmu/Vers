@@ -66,6 +66,9 @@ case "$tool" in
     [[ -n "$out" ]] && cp "$FIX/testssl.json" "$out"
     ;;
   nuclei)
+    if [[ -n "${VERS_FAKE_STDIN_LOG:-}" ]]; then
+      if [[ -p /dev/stdin ]]; then echo pipe; else echo other; fi >> "$VERS_FAKE_STDIN_LOG"
+    fi
     out="$(get_arg -o "$@")"
     [[ -n "$out" ]] && cp "$FIX/nuclei.jsonl" "$out"
     ;;
@@ -75,7 +78,7 @@ case "$tool" in
     ;;
   wpscan)
     out="$(get_arg --output "$@")"
-    [[ -n "$out" ]] && cp "$FIX/wpscan.json" "$out"
+    [[ -n "$out" ]] && cp "$FIX/${VERS_FAKE_WPSCAN_FIXTURE:-wpscan.json}" "$out"
     ;;
   droopescan)
     cat "$FIX/droopescan.json"
@@ -116,11 +119,11 @@ case "$tool" in
     case "$url" in
       *crt.sh*) body="$(cat "$FIX/crtsh.json")" ;;
       *readme.html*) body="WordPress version 6.4.2" ;;
-      */feed/*) body='<generator>https://wordpress.org/?v=6.4.2</generator> WordPress.com' ;;
+      */feed/*) body="${VERS_FAKE_FEED:-<generator>https://wordpress.org/?v=6.4.2</generator> WordPress.com}" ;;
       *.js*) body='console.log("fake js");' ;;
       *.css*) body='/* fake css */' ;;
       *version.txt*) body='wordpress-6.4.2' ;;
-      *) body='<html><head><meta name="generator" content="WordPress 6.4.2"></head><body><script src="/app.js"></script><script src="/vendor.js"></script></body></html>' ;;
+      *) body="${VERS_FAKE_PAGE:-<html><head><meta name=\"generator\" content=\"WordPress 6.4.2\"></head><body><script src=\"/app.js\"></script><script src=\"/vendor.js\"></script></body></html>}" ;;
     esac
 
     if [[ -n "$out" && "$out" != "/dev/null" ]]; then

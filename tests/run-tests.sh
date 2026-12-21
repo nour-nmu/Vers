@@ -475,6 +475,69 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Regressions found by running Vers against real scanners (2026-12-21).
+banner "real-scanner regressions"
+
+setup_env
+cp "$FIX/nuclei-waf.jsonl" "$NUCLEI_JSONL"
+import_nuclei_results >/dev/null 2>&1
+assert_eq "" "${FINDINGS_VERSION[Nginxgeneric]:-}" "nuclei waf-detect matcher is not a technology"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "nuclei version template still parsed next to waf-detect"
+
+setup_env
+record_finding "Web Server" "nginx" "" "httpx" "probing"
+export VERS_FAKE_STDIN_LOG="$TEST_TMP/stdin.log"
+printf 'stdin left open by the caller\n' | stage_deep_nuclei >/dev/null 2>&1
+unset VERS_FAKE_STDIN_LOG
+assert_eq "other" "$(sort -u "$TEST_TMP/stdin.log")" "nuclei never inherits a piped stdin"
+
+setup_env
+record_finding "JavaScript" "jquery" "1.8.3" "retire" "probing"
+mark_vulnerable "jquery" "retire" 7 "CVE-2015-9251,CVE-2019-11358" "https://example.com/a.js"
+mark_vulnerable "jquery" "retire" 7 "CVE-2015-9251,CVE-2019-11358" "https://example.com/b.js"
+assert_eq "7" "${FINDINGS_VULN_COUNT[jQuery]}" "same advisories from two files are not double-counted"
+assert_eq "CVE-2015-9251,CVE-2019-11358" "${FINDINGS_VULN_IDS[jQuery]}" "vulnerability ids are de-duplicated"
+
+setup_env
+export VERS_FAKE_WPSCAN_FIXTURE="wpscan-aborted.json"
+stage_cms_wpscan >/dev/null 2>&1
+unset VERS_FAKE_WPSCAN_FIXTURE
+assert_eq "" "${FINDINGS_VERSION[WordPress]:-}" "aborted WPScan run records nothing"
+
+setup_env
+export VERS_FAKE_ARGLOG="$TEST_TMP/args.log"
+stage_cms_wpscan >/dev/null 2>&1
+WAF_DETECTED=1
+stage_cms_wpscan >/dev/null 2>&1
+unset VERS_FAKE_ARGLOG
+wp_open="$(grep '^wpscan' "$TEST_TMP/args.log" | sed -n 1p)"
+wp_waf="$(grep '^wpscan' "$TEST_TMP/args.log" | sed -n 2p)"
+assert_contains "$wp_open" "--enumerate p,t" "WPScan enumerates plugins/themes without needing a token"
+assert_true "WPScan never enumerates users or vulnerable-only lists" \
+  bash -c '[[ "$1" != *u1* && "$1" != *vp* && "$1" != *vt* ]]' _ "$wp_open"
+assert_contains "$wp_waf" "--enumerate t --detection-mode passive" "WPScan is passive when a WAF is detected"
+
+setup_env
+export VERS_FAKE_FEED='<rss><channel><generator>https://wordpress.org/?v=5.8.1</generator></channel></rss>'
+_cms_lightweight_confirm '<html><body>no generator here</body></html>' >/dev/null 2>&1
+unset VERS_FAKE_FEED
+assert_jq_jsonl 'any(.[]; .technology == "WordPress" and .evidence.type == "rss_generator" and .version == "5.8.1")' \
+  "$FINDINGS_JSONL" "lowercase wordpress.org feed generator is recognised"
+
+setup_env
+_cms_lightweight_confirm "<link href='/wp-content/themes/x/style.css?ver=1.4'><script src='/wp-includes/js/wp-embed.min.js?ver=5.8.1'></script><script src='/wp-includes/js/jquery/jquery.min.js?ver=3.6.0'></script>" >/dev/null 2>&1
+assert_eq "" "${FINDINGS_VERSION[Style]:-}" "style.css?ver= is not a JavaScript library"
+assert_eq "" "${FINDINGS_VERSION[Wp-embed]:-}${FINDINGS_VERSION[Wp-embed.min]:-}" "wp-embed?ver= is not a JavaScript library"
+assert_eq "3.6.0" "${FINDINGS_VERSION[jQuery]}" "known library ?ver= is still used"
+
+setup_env
+TARGET_HOST="127.0.0.1"
+export VERS_FAKE_ARGLOG="$TEST_TMP/passive.log"; : > "$VERS_FAKE_ARGLOG"
+stage_passive_amass >/dev/null 2>&1
+unset VERS_FAKE_ARGLOG
+assert_eq "" "$(cat "$TEST_TMP/passive.log")" "no amass/crt.sh lookup for an IP target"
+
+# ---------------------------------------------------------------------------
 printf '\n============================================\n'
 printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

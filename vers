@@ -183,7 +183,13 @@ run_timed() {
     rc=$?
   fi
   if (( rc == 124 )); then
-    log_warn "Command timed out after ${TIMEOUT_SECS}s: $*"
+    # Callers usually redirect stderr into a tool error file; write the
+    # warning to the console saved on fd 3 by main() so it is not lost.
+    if { true >&3; } 2>/dev/null; then
+      log_warn "Command timed out after ${TIMEOUT_SECS}s: $*" 2>&3
+    else
+      log_warn "Command timed out after ${TIMEOUT_SECS}s: $*"
+    fi
   fi
   return "$rc"
 }
@@ -531,9 +537,8 @@ EXAMPLES
   # Force nmap after WAF warning (you have a change window)
   vers -u https://app.example.com --force-nmap -t 45
 
-  # Include amass-discovered in-scope hosts; WPScan with API token
-  vers -u https://blog.example.com --include-discovered \
-       --wpscan-token "$WPSCAN_API_TOKEN"
+  # Include amass-discovered in-scope hosts
+  vers -u https://blog.example.com --include-discovered
 
   # CMS deep-dive only (still runs passive + probing for detection)
   vers -u https://cms.example.com --cms-only --force-intrusive
@@ -1589,11 +1594,16 @@ mark_vulnerable() {
   [[ -z "$url" ]] && url="$TARGET_URL"
 
   FINDINGS_VULN[$tech]=1
-  FINDINGS_VULN_COUNT[$tech]=$(( ${FINDINGS_VULN_COUNT[$tech]:-0} + count ))
+  # The same library/version is often seen more than once (two script files,
+  # or two scanners), and each observation repeats the same advisories. Merge
+  # IDs as a set and keep the largest count instead of adding counts up.
+  # (IDs are not counted: one advisory can carry both a CVE and a GHSA ID.)
   if [[ -n "$ids" ]]; then
-    FINDINGS_VULN_IDS[$tech]="${FINDINGS_VULN_IDS[$tech]:+${FINDINGS_VULN_IDS[$tech]},}${ids}"
+    FINDINGS_VULN_IDS[$tech]="$(printf '%s,%s' "${FINDINGS_VULN_IDS[$tech]:-}" "$ids" \
+      | tr ',' '\n' | sed '/^$/d' | awk '!seen[$0]++' | paste -sd, -)"
   fi
-  if [[ -n "$detail" ]]; then
+  (( count > ${FINDINGS_VULN_COUNT[$tech]:-0} )) && FINDINGS_VULN_COUNT[$tech]="$count"
+  if [[ -n "$detail" && "; ${FINDINGS_VULN_DETAIL[$tech]:-}; " != *"; ${detail}; "* ]]; then
     FINDINGS_VULN_DETAIL[$tech]="${FINDINGS_VULN_DETAIL[$tech]:+${FINDINGS_VULN_DETAIL[$tech]}; }${detail}"
   fi
 
@@ -1808,8 +1818,8 @@ promote_discovered_hosts() {
   awk 'NF { print $0 }' "$DISCOVERED_HOSTS_FILE" > "$DISCOVERED_URLS_FILE"
   local ndjson="$VERS_TMPDIR/httpx.discovered.json"
   log_info "httpx on ${count} discovered host(s) from $DISCOVERED_URLS_FILE"
-  run_timed httpx -silent -td -sc -server -json -timeout "$TIMEOUT_SECS" \
-    -l "$DISCOVERED_URLS_FILE" -o "$ndjson" >/dev/null 2>"$VERS_TMPDIR/httpx.disc.err" || true
+  run_timed httpx -silent -duc -td -sc -server -json -timeout "$TIMEOUT_SECS" \
+    -l "$DISCOVERED_URLS_FILE" -o "$ndjson" </dev/null >/dev/null 2>"$VERS_TMPDIR/httpx.disc.err" || true
   [[ -s "$ndjson" ]] || return 0
 
   local line url
@@ -1838,6 +1848,15 @@ promote_discovered_hosts() {
 stage_passive_amass() {
   log_stage "Stage  ·  amass intel + CT logs (passive)"
   : > "$AMASS_RAW_FILE"
+
+  # Passive sources only know public DNS names. Sending an IP address or a
+  # local name to amass/crt.sh discloses the target and can return nothing.
+  if [[ "$TARGET_HOST" =~ ^[0-9]+(\.[0-9]+){3}$ || "$TARGET_HOST" == *:* \
+        || "$TARGET_HOST" == localhost || "$TARGET_HOST" == *.localhost \
+        || "$TARGET_HOST" == *.local || "$TARGET_HOST" != *.* ]]; then
+    log_info "Passive DNS/CT lookups skipped for non-public host ${TARGET_HOST}"
+    return 0
+  fi
 
   if have_cmd amass; then
     log_verbose "amass intel -d $TARGET_HOST"
@@ -1908,9 +1927,9 @@ stage_probing_httpx() {
   : > "$HTTPX_HEADERS"
   local rc=0
   # -silent -td -sc -server plus JSON for structured parse; include response headers for WAF heuristics.
-  run_timed httpx -u "$TARGET_URL" -silent -td -sc -server -title -json \
+  run_timed httpx -u "$TARGET_URL" -silent -duc -td -sc -server -title -json \
     -include-response-header -timeout "$TIMEOUT_SECS" \
-    -o "$HTTPX_JSON" >/dev/null 2>"$VERS_TMPDIR/httpx.err" || rc=$?
+    -o "$HTTPX_JSON" </dev/null >/dev/null 2>"$VERS_TMPDIR/httpx.err" || rc=$?
 
   if [[ ! -s "$HTTPX_JSON" ]]; then
     log_warn "httpx produced no JSON (rc=$rc). Falling back to the original URL as the only live target."
@@ -2430,16 +2449,18 @@ stage_deep_nuclei() {
   # nuclei writes one JSON object per finding. Persist that JSONL to the
   # artifacts directory and parse it afterwards, instead of scraping text.
   local rc=0
-  run_timed nuclei -l "$LIVE_URLS_FILE" -t http/technologies/ -silent -nc \
+  # stdin must be /dev/null: nuclei reads extra targets from a non-TTY stdin
+  # and blocks until the timeout when Vers is run by another program.
+  run_timed nuclei -l "$LIVE_URLS_FILE" -t http/technologies/ -silent -nc -duc \
     -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
-    >/dev/null 2>"$VERS_TMPDIR/nuclei.err" || rc=$?
+    </dev/null >/dev/null 2>"$VERS_TMPDIR/nuclei.err" || rc=$?
 
   if [[ ! -s "$NUCLEI_JSONL" ]]; then
     log_verbose "nuclei technologies set produced nothing (rc=$rc) — trying -tags tech,tech-detect"
     rc=0
-    run_timed nuclei -l "$LIVE_URLS_FILE" -tags tech,tech-detect -silent -nc \
+    run_timed nuclei -l "$LIVE_URLS_FILE" -tags tech,tech-detect -silent -nc -duc \
       -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
-      >/dev/null 2>>"$VERS_TMPDIR/nuclei.err" || rc=$?
+      </dev/null >/dev/null 2>>"$VERS_TMPDIR/nuclei.err" || rc=$?
   fi
 
   if [[ ! -s "$NUCLEI_JSONL" ]]; then
@@ -2482,6 +2503,9 @@ import_nuclei_results() {
     | ((.info.metadata.product // "") | tostring) as $product
     | ((."matched-at" // .host // "") | tostring) as $url
 
+    # waf-detect matchers ("nginxgeneric", "apachegeneric", ...) describe a
+    # WAF guess, not a technology; they never enter the inventory.
+    | select($tid != "waf-detect")
     | if $tid == "tech-detect" then
         if $m != "" then [$m, "", $tid, $m, $url] | @tsv else empty end
       elif $tid == "metatag-cms" and $ext != "" then
@@ -2812,6 +2836,10 @@ _cms_lightweight_confirm() {
     name="$(printf '%s' "$verq" | cut -d'|' -f1)"
     local v
     v="$(printf '%s' "$verq" | cut -d'|' -f2)"
+    # "?ver=" is a cache-buster: on WordPress it usually carries the core or
+    # theme version (style.css?ver=1.4, wp-embed.min.js?ver=6.4). Only trust
+    # it for files that are a known JavaScript library.
+    [[ "$(guess_category "$name")" == "JavaScript" ]] || continue
     [[ -n "$name" && -n "$v" ]] && record_finding "JavaScript" "$name" "$v" "asset-ver" "deep" "" \
       "asset_query" "$name" "$verq" "$TARGET_URL"
   done < <(printf '%s' "$page" | grep -oiE '[a-z0-9._-]+\.(js|css)\?ver=[0-9.]+' \
@@ -2832,7 +2860,10 @@ _cms_lightweight_confirm() {
   local feed
   feed="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
     "${TARGET_URL%/}/feed/" 2>/dev/null || true)"
-  if [[ "$feed" =~ WordPress.com ]] || [[ "$feed" =~ generator.*WordPress ]]; then
+  # Real feeds carry "<generator>https://wordpress.org/?v=X</generator>"
+  # (lowercase), so the generator check must be case-insensitive.
+  if [[ "$feed" =~ WordPress.com ]] \
+     || printf '%s' "$feed" | grep -qiE '<generator>[^<]*wordpress'; then
     local fv
     fv="$(printf '%s' "$feed" | grep -oiE 'wordpress\.org/\?v=[0-9.]+' | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1 || true)"
     [[ -z "$fv" ]] && fv="$(printf '%s' "$feed" | grep -oiE 'v=[0-9]+\.[0-9.]+' | grep -oE '[0-9.]+' | head -n1 || true)"
@@ -2859,23 +2890,38 @@ stage_cms_wpscan() {
   if version_found "WordPress"; then
     log_verbose "WordPress core already Exact — still enumerating plugins/themes if allowed"
   fi
+  # WPScan fingerprints WordPress core, themes and plugins without an API
+  # token. Vulnerability matching belongs to the downstream CVE checker, so a
+  # token is optional and only forwarded when the operator sets one.
   local token="${WPSCAN_TOKEN:-${WPSCAN_API_TOKEN:-}}"
-  if [[ -z "$token" ]]; then
-    log_warn "WPSCAN_API_TOKEN / --wpscan-token not set — vulnerability data will be limited"
-  fi
   local json="$VERS_TMPDIR/wpscan.json"
   local args=(--url "$(first_live_url)" --random-user-agent --no-update --format json --output "$json")
   [[ -n "$token" ]] && args+=(--api-token "$token")
+  # Always pass an explicit --enumerate list: without one WPScan falls back to
+  # vp,vt,tt,cb,dbe,bf,u,m (vulnerable-item lookups that abort without a
+  # token, plus config-backup, DB-export, backup-folder, user and media
+  # probing), which is far beyond fingerprinting. Users are never enumerated.
   if cms_allow_intrusive; then
-    args+=(--enumerate vp,vt,u1-5)
+    args+=(--enumerate p,t)
   else
-    log_info "WPScan running in version-only mode (no plugin/theme/user enumeration)"
+    args+=(--enumerate t --detection-mode passive)
+    log_info "WPScan running in passive mode (version and theme from the page only)"
   fi
   local old_t="$TIMEOUT_SECS"
   TIMEOUT_SECS="$(cms_timeout)"
-  run_timed wpscan "${args[@]}" >/dev/null 2>"$VERS_TMPDIR/wpscan.err" || true
+  run_timed wpscan "${args[@]}" </dev/null >/dev/null 2>"$VERS_TMPDIR/wpscan.err" || true
   TIMEOUT_SECS="$old_t"
   [[ -s "$json" ]] || { log_warn "WPScan produced no JSON"; return 0; }
+
+  # An aborted scan (missing database, bad option, unreachable target) is not
+  # evidence of anything; record nothing rather than a WPScan detection.
+  local aborted
+  aborted="$(jq -r '.scan_aborted // empty' "$json" 2>/dev/null || true)"
+  if [[ -n "$aborted" ]]; then
+    log_warn "WPScan aborted: ${aborted}"
+    [[ "$aborted" == *database* ]] && log_warn "Run 'wpscan --update' once to download its local database"
+    return 0
+  fi
 
   local core conf vconf=""
   core="$(jq -r '.version.number // empty' "$json" 2>/dev/null || true)"
@@ -3484,6 +3530,7 @@ export_results() {
 # main
 # =============================================================================
 main() {
+  exec 3>&2   # console stderr, kept for warnings raised inside redirected tool calls
   parse_args "$@"
   print_banner
   validate_target

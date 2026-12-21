@@ -94,6 +94,8 @@ Vers runs three phases and a version-resolution loop.
 ### Phase A — Passive
 
 - `amass intel` and certificate-transparency (crt.sh) lookups.
+- Skipped for IP addresses, `localhost`, `*.local` and single-label names,
+  which public DNS/CT sources cannot know and should not be sent.
 - No direct probing of the target.
 - Produces subdomain hints, CDN/WAF hints, and occasional software strings from
   certificate metadata.
@@ -216,7 +218,7 @@ to be truthful.
 
 | Variable | Purpose |
 | --- | --- |
-| `WPSCAN_API_TOKEN` | WPScan vulnerability API token. |
+| `WPSCAN_API_TOKEN` | Optional. WPScan fingerprints core, theme and plugin versions without it; a token only adds WPScan's own vulnerability data. Vers never enumerates WordPress users. |
 | `FINGERPRINTS_DB` | Override the path to `fingerprints.db`. |
 | `NO_COLOR` | Disable ANSI colors. |
 
@@ -277,6 +279,8 @@ npm install -g retire
 
 # Ruby
 gem install wpscan
+wpscan --update   # once: Vers runs WPScan with --no-update and it will not
+                  # scan until its local database has been downloaded
 # whatweb is often available as a distro package:
 sudo apt-get install -y whatweb
 
@@ -345,8 +349,7 @@ All examples below use supported CLI arguments.
 ### Include amass-discovered in-scope hosts
 
 ```bash
-./vers -u https://blog.example.com --include-discovered \
-  --wpscan-token "$WPSCAN_API_TOKEN"
+./vers -u https://blog.example.com --include-discovered
 ```
 
 ### CMS-only deep dive
