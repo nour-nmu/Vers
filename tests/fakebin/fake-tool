@@ -59,7 +59,13 @@ case "$tool" in
     ;;
   retire)
     out="$(get_arg --outputpath "$@")"
-    [[ -n "$out" ]] && cp "$FIX/retire.json" "$out"
+    # Like the real tool: libraries without known vulnerabilities need --verbose.
+    if [[ -n "$out" && " $* " == *" --verbose "* ]]; then
+      cp "$FIX/retire.json" "$out"
+    elif [[ -n "$out" ]]; then
+      jq '.data |= map(.results |= map(select(.vulnerabilities | length > 0)) | select(.results | length > 0))' \
+        "$FIX/retire.json" > "$out"
+    fi
     ;;
   testssl.sh|testssl)
     out="$(get_arg --jsonfile "$@")"

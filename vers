@@ -2295,7 +2295,9 @@ stage_probing_retire() {
   done < "$RETIRE_SCRIPTS_FILE"
 
   : > "$RETIRE_JSON"
-  run_timed retire --path "$JS_DIR" --outputformat json \
+  # --verbose: by default Retire.js lists only libraries it knows to be vulnerable,
+  # which would lose the version of every other one.
+  run_timed retire --verbose --path "$JS_DIR" --outputformat json \
     --outputpath "$RETIRE_JSON" --exitwith 0 >/dev/null 2>"$VERS_TMPDIR/retire.err" || true
   if [[ ! -s "$RETIRE_JSON" ]] || ! jq -e . "$RETIRE_JSON" >/dev/null 2>&1; then
     log_warn "Retire.js produced no valid JSON"
@@ -2316,7 +2318,7 @@ stage_probing_retire() {
         ($file | split("/") | last),
         ([ .vulnerabilities[]?
            | (.identifiers // {}) as $ids
-           | ( ($ids.CVE // [])[]?, ($ids.GHSA // [])[]? )
+           | ( ($ids.CVE // [])[]?, ($ids.GHSA // [])[]?, $ids.githubID )
          ] | map(select(. != null and . != "")) | unique | join(",")),
         ([ .vulnerabilities[]? | (.severity // empty) ]
          | map(select(. != null and . != "")) | unique | join(","))

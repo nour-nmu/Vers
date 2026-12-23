@@ -251,6 +251,8 @@ assert_eq "2" "${FINDINGS_VULN_COUNT[DOMPurify]:-0}" "retire vulnerability count
 assert_eq "1" "${FINDINGS_VULN[DOMPurify]:-0}" "retire marks technology vulnerable"
 assert_jq_jsonl 'length == 2' "$VULN_JSONL" "vulnerability records are separate"
 assert_jq_jsonl '.[] | select(.technology == "DOMPurify") | .vulnerability_ids | index("CVE-2024-45801") != null' "$VULN_JSONL" "retire CVE id retained"
+assert_jq_jsonl '.[] | select(.technology == "@angular/core") | .vulnerability_ids | index("GHSA-test-only-0001") != null' "$VULN_JSONL" "retire GitHub advisory id retained"
+assert_eq "9.13.1" "$(jq -rs 'map(select(.version == "9.13.1"))[0].version' "$FINDINGS_JSONL" 2>/dev/null)" "library without known vulnerabilities keeps its version"
 
 # ---------------------------------------------------------------------------
 banner "testssl fixture"
