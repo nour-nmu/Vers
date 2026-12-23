@@ -538,6 +538,43 @@ unset VERS_FAKE_ARGLOG
 assert_eq "" "$(cat "$TEST_TMP/passive.log")" "no amass/crt.sh lookup for an IP target"
 
 # ---------------------------------------------------------------------------
+# Redirects never widen the scan to another host
+# ---------------------------------------------------------------------------
+assert_eq "example.com" "$(url_host 'https://user:pw@Example.COM:8443/a?b#c')" "url_host strips everything but the host"
+assert_eq "example.com" "$(url_host 'http://example.com')" "url_host without a port"
+
+setup_env
+export VERS_FAKE_REDIRECTS="https://example.com=https://other.example.net/"
+export VERS_FAKE_ARGLOG="$TEST_TMP/redirect.log"; : > "$VERS_FAKE_ARGLOG"
+assert_eq "" "$(fetch_page https://example.com)" "a page behind an off-host redirect is not fetched"
+check_redirect_scope 2>"$TEST_TMP/redirect.err"
+assert_eq "https://other.example.net/" "$OFFHOST_REDIRECT" "off-host redirect is recorded"
+assert_contains "$(cat "$TEST_TMP/redirect.err")" "Not followed" "off-host redirect is reported to the user"
+stage_probing_wappy >/dev/null 2>&1
+_whatweb_run 1 "whatweb" "probing" >/dev/null 2>&1
+record_finding "CMS" "Moodle" "" "httpx" "probing" >/dev/null 2>&1   # nuclei runs only for unresolved versions
+stage_deep_nuclei >/dev/null 2>&1
+detect_waf >/dev/null 2>&1
+stage_probing_retire >/dev/null 2>&1
+assert_true "no tool is given the other host" \
+  bash -c '! grep -q other.example.net "$1"' _ "$VERS_FAKE_ARGLOG"
+assert_true "Wappy, which always follows redirects, is skipped" \
+  bash -c '! grep -q ^wappy "$1"' _ "$VERS_FAKE_ARGLOG"
+assert_contains "$(grep ^whatweb "$VERS_FAKE_ARGLOG")" "--follow-redirect=same-site" "WhatWeb stays on the host"
+assert_contains "$(grep ^nuclei "$VERS_FAKE_ARGLOG")" " -fhr " "nuclei stays on the host"
+unset VERS_FAKE_REDIRECTS VERS_FAKE_ARGLOG
+OFFHOST_REDIRECT=""
+
+setup_env
+export VERS_FAKE_REDIRECTS="http://example.com=https://example.com/ https://example.com/=https://EXAMPLE.com/home"
+assert_contains "$(fetch_page http://example.com)" "WordPress 6.4.2" "redirects on the same host are followed"
+TARGET_URL="http://example.com"; check_redirect_scope 2>/dev/null
+assert_eq "" "$OFFHOST_REDIRECT" "http to https on the same host is in scope"
+export VERS_FAKE_REDIRECTS="https://example.com/a=https://example.com/a"
+assert_eq "" "$(fetch_page https://example.com/a)" "a redirect loop ends"
+unset VERS_FAKE_REDIRECTS
+
+# ---------------------------------------------------------------------------
 printf '\n============================================\n'
 printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

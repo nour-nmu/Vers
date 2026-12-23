@@ -62,6 +62,7 @@ AMASS_RAW_FILE=""
 DISCOVERED_HOSTS_FILE=""
 DISCOVERED_URLS_FILE=""
 LIVE_URLS_FILE=""
+OFFHOST_REDIRECT=""   # first other host the target redirects to; never followed
 WAPPY_JSONL=""
 NUCLEI_JSONL=""
 RETIRE_SCRIPTS_FILE=""
@@ -885,6 +886,55 @@ live_url_count() {
   wc -l < "$LIVE_URLS_FILE" | tr -d ' '
 }
 
+# Lower-case host of a URL, without scheme, credentials, port or path.
+url_host() {
+  local h="${1#*://}"
+  h="${h%%[/?#]*}"; h="${h##*@}"; h="${h%:*}"
+  printf '%s' "${h,,}"
+}
+
+# Authorization covers one host. Follow redirects from URL only while they stay
+# on its host. Prints the page body, or nothing if the chain leaves the host:
+# whatever another host serves is out of scope and says nothing about this one.
+fetch_page() {
+  local url="$1" host next hop body
+  host="$(url_host "$url")"
+  body="$(mktemp "$VERS_TMPDIR/page.XXXXXX")" || return 0
+  for hop in 1 2 3 4 5; do
+    next="$(run_timed curl -sS -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+      -o "$body" -w '%{redirect_url}' "$url" 2>/dev/null)" || break
+    if [[ -z "$next" ]]; then
+      cat "$body"
+      break
+    fi
+    if [[ "$(url_host "$next")" != "$host" ]]; then
+      log_verbose "Redirect from $url to $next not followed (another host)"
+      break
+    fi
+    url="$next"
+  done
+  rm -f "$body"
+}
+
+# Set OFFHOST_REDIRECT to the first URL on another host that TARGET_URL redirects
+# to, if any.
+check_redirect_scope() {
+  OFFHOST_REDIRECT=""
+  local url="$TARGET_URL" next hop
+  for hop in 1 2 3 4 5; do
+    next="$(run_timed curl -sS -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+      -o /dev/null -w '%{redirect_url}' "$url" 2>/dev/null)" || return 0
+    [[ -n "$next" ]] || return 0
+    if [[ "$(url_host "$next")" != "$(url_host "$TARGET_URL")" ]]; then
+      OFFHOST_REDIRECT="$next"
+      log_warn "Target redirects to another host: $next"
+      log_warn "Not followed: only ${TARGET_HOST} is in scope. Scan the other host separately if you are authorized to."
+      return 0
+    fi
+    url="$next"
+  done
+}
+
 first_live_url() {
   local url=""
   [[ -f "$LIVE_URLS_FILE" ]] && url="$(head -n 1 "$LIVE_URLS_FILE" 2>/dev/null || true)"
@@ -1654,7 +1704,7 @@ detect_waf() {
   WAF_EVIDENCE=""
   local blob=""
   [[ -f "$HTTPX_HEADERS" ]] && blob="$(cat "$HTTPX_HEADERS" 2>/dev/null || true)"
-  blob="${blob}"$'\n'"$(run_timed curl -sS -D - -o /dev/null -L --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
+  blob="${blob}"$'\n'"$(run_timed curl -sS -D - -o /dev/null --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
 
   local hit
   hit="$(printf '%s' "$blob" | grep -iE \
@@ -1668,7 +1718,7 @@ detect_waf() {
   if have_cmd wafw00f; then
     log_verbose "Running wafw00f (optional WAF fingerprint)"
     local wf
-    wf="$(run_timed wafw00f -a "$TARGET_URL" 2>/dev/null || true)"
+    wf="$(run_timed wafw00f -r -a "$TARGET_URL" 2>/dev/null || true)"
     # wafw00f prints "No WAF detected ..." on clean targets; do not treat that
     # as a positive result.
     if ! printf '%s' "$wf" | grep -qiE 'no (waf|firewall) detected' \
@@ -1923,6 +1973,7 @@ stage_passive_amass() {
 # PHASE B — PROBING
 # =============================================================================
 stage_probing_httpx() {
+  check_redirect_scope
   log_stage "Stage 3  ·  httpx (live baseline)"
   : > "$HTTPX_HEADERS"
   local rc=0
@@ -2020,6 +2071,10 @@ stage_probing_wappy() {
     log_warn "Wappy skipped (optional): go install github.com/gokulapap/wappalyzer-cli/cmd/wappy@latest"
     return 0
   fi
+  if [[ -n "$OFFHOST_REDIRECT" ]]; then
+    log_warn "Wappy skipped: it follows redirects and cannot be limited to ${TARGET_HOST}"
+    return 0
+  fi
 
   # Wappy consumes the live-URLs file directly, so large domains do not turn
   # into huge command lines or shell arrays.
@@ -2115,7 +2170,7 @@ _whatweb_run() {
     : > "$json_file"
     stage_delay
     # --log-json=- prints JSON; -q quieter; --no-errors reduces noise
-    if ! run_timed whatweb -a "$aggression" --no-errors -q --log-json="$json_file" "$url" >/dev/null 2>"$VERS_TMPDIR/whatweb.err"; then
+    if ! run_timed whatweb -a "$aggression" --follow-redirect=same-site --no-errors -q --log-json="$json_file" "$url" >/dev/null 2>"$VERS_TMPDIR/whatweb.err"; then
       log_verbose "whatweb -a $aggression exited non-zero for $url (continuing)"
     fi
     [[ -s "$json_file" ]] || { rm -f "$json_file"; continue; }
@@ -2193,7 +2248,7 @@ stage_probing_retire() {
   while IFS= read -r url || [[ -n "$url" ]]; do
     [[ -z "$url" ]] && continue
     stage_delay
-    page="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" "$url" 2>/dev/null || true)"
+    page="$(fetch_page "$url")"
     [[ -n "$page" ]] || continue
     scripts="$(printf '%s' "$page" | grep -oE '<script[^>]+src=["'\''][^"'\'']+' | sed -E 's/^.*src=["'\'']//' || true)"
     while IFS= read -r src; do
@@ -2451,14 +2506,14 @@ stage_deep_nuclei() {
   local rc=0
   # stdin must be /dev/null: nuclei reads extra targets from a non-TTY stdin
   # and blocks until the timeout when Vers is run by another program.
-  run_timed nuclei -l "$LIVE_URLS_FILE" -t http/technologies/ -silent -nc -duc \
+  run_timed nuclei -l "$LIVE_URLS_FILE" -t http/technologies/ -silent -nc -duc -fhr \
     -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
     </dev/null >/dev/null 2>"$VERS_TMPDIR/nuclei.err" || rc=$?
 
   if [[ ! -s "$NUCLEI_JSONL" ]]; then
     log_verbose "nuclei technologies set produced nothing (rc=$rc) — trying -tags tech,tech-detect"
     rc=0
-    run_timed nuclei -l "$LIVE_URLS_FILE" -tags tech,tech-detect -silent -nc -duc \
+    run_timed nuclei -l "$LIVE_URLS_FILE" -tags tech,tech-detect -silent -nc -duc -fhr \
       -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
       </dev/null >/dev/null 2>>"$VERS_TMPDIR/nuclei.err" || rc=$?
   fi
@@ -2769,7 +2824,7 @@ route_cms_scanners() {
   fi
 
   local page
-  page="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
+  page="$(fetch_page "$TARGET_URL")"
   local h
   while IFS= read -r h; do
     [[ -n "$h" ]] && hinted+=("$h")
@@ -2815,7 +2870,7 @@ route_cms_scanners() {
 
 _cms_lightweight_confirm() {
   local page="${1:-}"
-  [[ -z "$page" ]] && page="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" "$TARGET_URL" 2>/dev/null || true)"
+  [[ -z "$page" ]] && page="$(fetch_page "$TARGET_URL")"
 
   local gen
   gen="$(printf '%s' "$page" | grep -oiE '<meta[^>]+name=["'\'']generator["'\''][^>]*>' | grep -oiE 'content=["'\''][^"'\'']+' | sed -E 's/content=["'\'']//i' | head -n1 || true)"
@@ -2847,8 +2902,7 @@ _cms_lightweight_confirm() {
 
   stage_delay
   local readme
-  readme="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
-    "${TARGET_URL%/}/readme.html" 2>/dev/null || true)"
+  readme="$(fetch_page "${TARGET_URL%/}/readme.html")"
   if printf '%s' "$readme" | grep -qi 'wordpress'; then
     local wv
     wv="$(printf '%s' "$readme" | grep -oiE 'version[[:space:]]+[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 | grep -oE '[0-9]+(\.[0-9]+)+' || true)"
@@ -2858,8 +2912,7 @@ _cms_lightweight_confirm() {
 
   stage_delay
   local feed
-  feed="$(run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
-    "${TARGET_URL%/}/feed/" 2>/dev/null || true)"
+  feed="$(fetch_page "${TARGET_URL%/}/feed/")"
   # Real feeds carry "<generator>https://wordpress.org/?v=X</generator>"
   # (lowercase), so the generator check must be case-insensitive.
   if [[ "$feed" =~ WordPress.com ]] \
@@ -3150,10 +3203,7 @@ stage_deep_fingerprints() {
     version_found "$tech" && continue
     stage_delay
     bodyfile="$VERS_TMPDIR/fp.body"
-    if ! run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
-         -o "$bodyfile" "${TARGET_URL%/}${path}" 2>/dev/null; then
-      continue
-    fi
+    fetch_page "${TARGET_URL%/}${path}" > "$bodyfile"
     [[ -s "$bodyfile" ]] || continue
     case "${algo,,}" in
       sha256) got="$(sha256sum "$bodyfile" 2>/dev/null | awk '{print $1}')" ;;

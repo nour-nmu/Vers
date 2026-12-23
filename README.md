@@ -394,6 +394,20 @@ All examples below use supported CLI arguments.
 
 ---
 
+## Redirects and scan scope
+
+You authorize a scan of one host, so Vers follows redirects only while they stay
+on that host (any port or scheme). If the target redirects elsewhere, for
+example `example.com` to `www.example.com` or to a login provider, Vers warns,
+does not follow, and reports only what the target itself shows. Scan the other
+host separately if you are authorized to. Wappy cannot be limited this way, so it
+is skipped for such targets.
+
+JavaScript files that the page loads from another host, such as a CDN, are still
+downloaded, as any browser would, so Retire.js can identify the library.
+
+---
+
 ## Generated output files
 
 With `-o report.json`, Vers writes the full report. With `--artifacts-dir`, it

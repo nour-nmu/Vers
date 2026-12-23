@@ -97,12 +97,13 @@ case "$tool" in
     # No banner in the mock environment.
     ;;
   curl)
-    out=""; hdr=""; url=""
+    out=""; hdr=""; url=""; fmt=""
     while (( $# )); do
       case "$1" in
         -o) out="${2:-}"; shift 2 ;;
         -D) hdr="${2:-}"; shift 2 ;;
-        -H|-A|--max-time|-w) shift 2 ;;
+        -w) fmt="${2:-}"; shift 2 ;;
+        -H|-A|--max-time) shift 2 ;;
         -X) shift 2 ;;
         -*) shift ;;
         *) url="$1"; shift ;;
@@ -115,6 +116,14 @@ case "$tool" in
       printf 'HTTP/1.1 200 OK\r\nServer: nginx/1.18.0\r\n' > "$hdr"
     fi
 
+    # VERS_FAKE_REDIRECTS: "from=to" pairs, space separated.
+    for pair in ${VERS_FAKE_REDIRECTS:-}; do
+      if [[ "$url" == "${pair%%=*}" ]]; then
+        [[ "$fmt" == *redirect_url* ]] && printf '%s' "${pair#*=}"
+        exit 0
+      fi
+    done
+
     body=""
     case "$url" in
       *crt.sh*) body="$(cat "$FIX/crtsh.json")" ;;
@@ -126,7 +135,7 @@ case "$tool" in
       *) body="${VERS_FAKE_PAGE:-<html><head><meta name=\"generator\" content=\"WordPress 6.4.2\"></head><body><script src=\"/app.js\"></script><script src=\"/vendor.js\"></script></body></html>}" ;;
     esac
 
-    if [[ -n "$out" && "$out" != "/dev/null" ]]; then
+    if [[ -n "$out" ]]; then
       printf '%s' "$body" > "$out"
     elif [[ -z "$hdr" || "$hdr" != "-" ]]; then
       printf '%s' "$body"
