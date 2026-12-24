@@ -577,6 +577,60 @@ assert_eq "" "$(fetch_page https://example.com/a)" "a redirect loop ends"
 unset VERS_FAKE_REDIRECTS
 
 # ---------------------------------------------------------------------------
+# Second review (2026-12-24): versions that belong to something else, lost
+# versions of distribution builds, and scripts that were never fetched
+# ---------------------------------------------------------------------------
+banner "banner versions"
+assert_eq "2.4.49" "$(banner_version 'Apache/2.4.49 (Ubuntu) PHP/8.1.2')" "version of the leading product"
+assert_eq "9.4.11" "$(banner_version 'Jetty(9.4.11.v20180605)')" "version in parentheses directly after the name"
+assert_eq "" "$(banner_version 'Apache (Ubuntu) PHP/8.1.2')" "a hidden Apache version is not taken from PHP"
+assert_eq "" "$(banner_version 'Apache mod_fcgid/2.3.9')" "a hidden Apache version is not taken from a module"
+assert_eq "" "$(banner_version 'nginx (Ubuntu 18.04)')" "an OS release is not the nginx version"
+
+setup_env
+printf '%s\n' '{"url":"https://example.com","webserver":"Apache (CentOS) OpenSSL/1.0.2k-fips PHP/5.4.16"}' > "$HTTPX_JSON"
+export VERS_FAKE_SKIP_WRITE=1
+stage_probing_httpx >/dev/null 2>&1
+unset VERS_FAKE_SKIP_WRITE
+assert_eq "Unknown" "${FINDINGS_VERSION[Apache]:-}" "httpx: hidden server version stays Unknown"
+setup_env
+printf '80/tcp open  http    Apache httpd (PHP 5.4.16)\n443/tcp open  https   nginx 1.18.0 (Ubuntu)\n' > "$VERS_TMPDIR/nmap.txt"
+record_finding "Web Server" "Apache" "" "httpx" "probing" >/dev/null 2>&1
+confirm_nmap() { return 0; }
+NO_NMAP=0 MODE="standard" VERS_FAKE_SKIP_WRITE=1
+export VERS_FAKE_SKIP_WRITE
+stage_deep_nmap >/dev/null 2>&1
+unset VERS_FAKE_SKIP_WRITE
+assert_eq "Unknown" "${FINDINGS_VERSION[Apache]:-}" "nmap: PHP version is not Apache's"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]:-}" "nmap: version directly after the name is read"
+
+banner "distribution builds"
+for pair in 1.0.2k-fips=1.0.2k 0.9.8e-fips-rhel5=0.9.8e 7.4.33-1+deb11u5=7.4.33 5.6.40-0+deb8u12=5.6.40 \
+            7.4.16-1+ubuntu20.04.1+deb.sury.org+1=7.4.16 '7.2.34-8+0~20201103.52+debian10~1.gbp=7.2.34' \
+            2.4.6-97.el7=2.4.6 9.5.0-rc1=9.5.0-rc1 8.0.0-dev=8.0.0-dev; do
+  assert_eq "${pair#*=}" "$(normalize_version "${pair%%=*}")" "upstream version of ${pair%%=*}"
+done
+setup_env
+record_banner_pairs "Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips PHP/5.4.16" "whatweb" "probing" >/dev/null 2>&1
+assert_eq "1" "${FINDINGS_CPE_READY[OpenSSL]:-0}" "OpenSSL on CentOS 7 is CPE-ready"
+assert_contains "${FINDINGS_EVIDENCE_JSON[OpenSSL]}" "CentOS" "the distribution stays visible in the evidence"
+
+setup_env
+record_finding "Language / Runtime" "PHP" "7.4.33-1+deb11u5" "whatweb" "probing" >/dev/null 2>&1
+record_banner_pairs "PHP/7.4.33-1+deb11u5" "whatweb" "probing" >/dev/null 2>&1
+assert_eq "0" "${FINDINGS_CONFLICT[PHP]:-0}" "one Debian version read in two ways is not a conflict"
+
+banner "script discovery"
+assert_eq "http://h:81/app/js/a.js" "$(resolve_url 'http://h:81/app/index.html?x=/y' 'js/a.js')" "relative to the page's folder"
+assert_eq "http://h:81/js/a.js" "$(resolve_url 'http://h:81' 'js/a.js')" "relative to a bare host"
+assert_eq "https://h/js/a.js" "$(resolve_url 'https://h/app/' '/js/a.js')" "relative to the root of the page's host"
+assert_eq "https://cdn/x.js" "$(resolve_url 'https://h/app/' '//cdn/x.js')" "scheme-relative"
+assert_eq "/a.js /b.js /c.js?x=1&y=2" \
+  "$(page_scripts '<script src=/a.js></script><SCRIPT defer
+     SRC="/b.js"></SCRIPT><script data-src="/no.js"></script><script src='"'/c.js?x=1&amp;y=2'"'>' | paste -sd' ' -)" \
+  "unquoted, upper-case, multi-line and escaped src"
+
+# ---------------------------------------------------------------------------
 printf '\n============================================\n'
 printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

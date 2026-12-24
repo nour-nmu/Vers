@@ -184,6 +184,12 @@ Source ranks influence confidence and conflict resolution:
 A high rank means the source is trusted more, not that a banner is guaranteed
 to be truthful.
 
+A banner gives a product a version only when the version directly follows the
+product's name: `Server: Apache (Ubuntu) PHP/8.1.2` is PHP 8.1.2 and Apache with
+an unknown version. Distribution package revisions are removed, so
+`7.4.33-1+deb11u5` is reported as `7.4.33`. The fix level of the package is
+therefore not visible in the version.
+
 ---
 
 ## Requirements and dependencies

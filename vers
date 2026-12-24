@@ -896,6 +896,7 @@ url_host() {
 # Authorization covers one host. Follow redirects from URL only while they stay
 # on its host. Prints the page body, or nothing if the chain leaves the host:
 # whatever another host serves is out of scope and says nothing about this one.
+# The URL the body came from is left in $VERS_TMPDIR/page.url.
 fetch_page() {
   local url="$1" host next hop body
   host="$(url_host "$url")"
@@ -904,6 +905,7 @@ fetch_page() {
     next="$(run_timed curl -sS -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
       -o "$body" -w '%{redirect_url}' "$url" 2>/dev/null)" || break
     if [[ -z "$next" ]]; then
+      printf '%s' "$url" > "$VERS_TMPDIR/page.url"
       cat "$body"
       break
     fi
@@ -914,6 +916,26 @@ fetch_page() {
     url="$next"
   done
   rm -f "$body"
+}
+
+# Absolute URL of a link found on the page at BASE, resolved as a browser would.
+resolve_url() {
+  local base="${1%%[?#]*}" ref="$2" scheme rest
+  scheme="${base%%://*}"; rest="${base#*://}"
+  case "$ref" in
+    [hH][tT][tT][pP]://*|[hH][tT][tT][pP][sS]://*) printf '%s' "$ref" ;;
+    //*) printf '%s:%s' "$scheme" "$ref" ;;
+    /*)  printf '%s://%s%s' "$scheme" "${rest%%/*}" "$ref" ;;
+    *)   [[ "$rest" == */* ]] || rest+="/"
+         printf '%s://%s/%s' "$scheme" "${rest%/*}" "$ref" ;;
+  esac
+}
+
+# Script URLs in a page, one per line. Quotes around src are optional in HTML.
+page_scripts() {
+  printf '%s' "$1" | tr '\n\r\t' '   ' \
+    | grep -oiE "<script[^>]*[[:space:]]src *= *(\"[^\"]+|'[^']+|[^\"' >]+)" \
+    | sed -E "s/^.*[[:space:]][sS][rR][cC] *= *[\"']?//; s/^ +//; s/ +$//; s/&amp;/\&/g" || true
 }
 
 # Set OFFHOST_REDIRECT to the first URL on another host that TARGET_URL redirects
@@ -1171,11 +1193,14 @@ normalize_version() {
   if [[ "$v" =~ ^[vV][0-9] ]]; then
     v="${v:1}"
   fi
-  # Drop trailing parenthetical/build/distro junk, but keep meaningful
-  # prerelease suffixes such as -rc1, -beta2, and -p1.
+  # Drop trailing parenthetical/build/distro junk, including the whole package
+  # revision ("7.4.33-1+deb11u5" is upstream 7.4.33) and OpenSSL's "-fips" build
+  # tag, but keep meaningful prerelease suffixes such as -rc1, -beta2, and -p1.
+  # The banner itself stays in the evidence, so a distribution is still visible.
   v="$(printf '%s' "$v" | sed -E \
     -e 's/[\(\[].*$//' \
-    -e 's/[-+~][0-9]*(ubuntu|deb|build|dfsg)[0-9.]*.*$//I' \
+    -e 's/[-+~]([0-9][0-9.+~-]*)?(ubuntu|deb|build|dfsg|el[0-9]|fc[0-9]|amzn).*$//I' \
+    -e 's/-fips(-.*)?$//I' \
     -e 's/[[:space:]]+$//' \
     -e 's/[;,.]+$//')"
   # Reject obvious non-versions early. This prevents header values such as
@@ -1197,6 +1222,14 @@ extract_version() {
   printf '%s' "${1:-}" \
     | grep -oE '[0-9]+(\.[0-9]+){0,4}([a-z][0-9]*)?' \
     | head -n 1 || true
+}
+
+# Version of the product a Server-style banner starts with. Only a version directly
+# after the product name counts: in "Apache (Ubuntu) PHP/8.1.2" the server hides
+# its own version, and 8.1.2 belongs to PHP.
+banner_version() {
+  [[ "${1:-}" =~ ^[^[:space:]/\(]+[[:space:]/\(][vV]?([0-9][^[:space:]]*) ]] || return 0
+  extract_version "${BASH_REMATCH[1]}"
 }
 
 # Compare two versions. Return 0 when $1 is a strict dotted refinement of $2,
@@ -2004,7 +2037,7 @@ stage_probing_httpx() {
       # webserver often "nginx/1.18.0"
       local sname sver
       sname="$(printf '%s' "$server" | sed -E 's/[\/ ].*$//')"
-      sver="$(extract_version "$server")"
+      sver="$(banner_version "$server")"
       record_finding "Web Server" "$sname" "$sver" "httpx" "probing" "" \
         "header" "Server" "$server" "$url"
     fi
@@ -2120,7 +2153,7 @@ stage_probing_wappy() {
     tls="$(printf '%s' "$line" | jq -r '.tls_version // empty' 2>/dev/null || true)"
     if [[ -n "$server" ]]; then
       sname="$(printf '%s' "$server" | sed -E 's/[\/ ].*$//')"
-      sver="$(extract_version "$server")"
+      sver="$(banner_version "$server")"
       record_finding "$(guess_category "$sname")" "$sname" "$sver" "wappy" "probing" "" \
         "header" "server" "$server" "$wurl"
     fi
@@ -2180,7 +2213,7 @@ _whatweb_run() {
       | .plugins // {}
       | to_entries[]
       | .key as $name
-      | select(($name | test("Country|IP|HTTPServer|Title|UncommonHeaders|Content-Language|X-Powered-By|MetaGenerator|HTML5|Script"; "i")) | not)
+      | select(($name | test("^(Country|IP|HTTPServer|Title|UncommonHeaders|Content-Language|X-Powered-By|MetaGenerator|HTML5|Script)$"; "i")) | not)
       | ( .value.version // [] | if type=="array" then .[0] else . end ) as $ver
       | ( .value.string // [] | if type=="array" then .[0] else . end ) as $str
       | [$name, ($ver // ""), ($str // "")] | @tsv
@@ -2232,7 +2265,7 @@ record_banner_pairs() {
     [[ -z "$name" || -z "$ver" ]] && continue
     record_finding "$(guess_category "$name")" "$name" "$ver" "$source" "$stage" "" \
       "header" "$name" "$banner" "${url:-$TARGET_URL}"
-  done < <(printf '%s\n' "$banner" | grep -oE '[A-Za-z][A-Za-z0-9._-]*/[0-9][A-Za-z0-9._-]*' || true)
+  done < <(printf '%s\n' "$banner" | grep -oE '[A-Za-z][A-Za-z0-9._-]*/v?[0-9][A-Za-z0-9._+~-]*' || true)
 }
 
 stage_probing_retire() {
@@ -2250,15 +2283,12 @@ stage_probing_retire() {
     stage_delay
     page="$(fetch_page "$url")"
     [[ -n "$page" ]] || continue
-    scripts="$(printf '%s' "$page" | grep -oE '<script[^>]+src=["'\''][^"'\'']+' | sed -E 's/^.*src=["'\'']//' || true)"
+    url="$(cat "$VERS_TMPDIR/page.url")"
+    scripts="$(page_scripts "$page")"
     while IFS= read -r src; do
       [[ -z "$src" ]] && continue
-      case "$src" in
-        http://*|https://*) abs="$src" ;;
-        //*) abs="${TARGET_SCHEME}:${src}" ;;
-        /*) abs="${TARGET_ORIGIN}${src}" ;;
-        *) abs="${url%/}/$src" ;;
-      esac
+      [[ "${src,,}" == data:* ]] && continue
+      abs="$(resolve_url "$url" "$src")"
       grep -Fxq -- "$abs" "$RETIRE_SCRIPTS_FILE" 2>/dev/null && continue
       printf '%s\n' "$abs" >> "$RETIRE_SCRIPTS_FILE"
       ((count++)) || true
@@ -2423,14 +2453,14 @@ stage_probe_testssl() {
   if [[ -n "$http_srv" ]]; then
     local sname sver
     sname="$(printf '%s' "$http_srv" | sed -E 's/[\/ ].*$//')"
-    sver="$(extract_version "$http_srv")"
+    sver="$(banner_version "$http_srv")"
     record_finding "Web Server" "$sname" "$sver" "testssl" "probing" "" \
       "header" "HTTP_server" "$http_srv" "$target"
   fi
   if [[ -n "$banner" ]]; then
     local bname bver
     bname="$(printf '%s' "$banner" | sed -E 's/[\/ ].*$//')"
-    bver="$(extract_version "$banner")"
+    bver="$(banner_version "$banner")"
     [[ -n "$bname" ]] && record_finding "$(guess_category "$bname")" "$bname" "$bver" "testssl" "probing" "" \
       "service_banner" "service" "$banner" "$target"
   fi
@@ -2666,7 +2696,8 @@ stage_deep_nmap() {
       ver="$(printf '%s' "$line" | awk '{for(i=4;i<=NF;i++) printf (i==4?$i:" "$i); print ""}')"
       name="$(printf '%s' "$ver" | sed -E 's/[[:space:]]+[0-9].*$//; s/[[:space:]]+\(.*$//')"
       local num
-      num="$(printf '%s' "$ver" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+){0,3}' | head -n1 || true)"
+      # Text in parentheses describes other software: "Apache httpd (PHP 5.4.16)".
+      num="$(extract_version "$(printf '%s' "${ver%%(*}" | grep -oE '[[:space:]][0-9]+\.[0-9].*' || true)")"
       [[ -z "$name" ]] && name="$svc"
       case "$name" in
         http|https|ssl|tcpwrapped|"") continue ;;
@@ -2678,7 +2709,7 @@ stage_deep_nmap() {
       local hdr
       hdr="$(printf '%s' "$line" | sed -E 's/.*http-server-header:[[:space:]]*//')"
       name="$(printf '%s' "$hdr" | sed -E 's/[\/ ].*$//')"
-      ver="$(printf '%s' "$hdr" | sed -nE 's/^[^0-9]*([0-9]+(\.[0-9]+){0,4}).*/\1/p')"
+      ver="$(banner_version "$hdr")"
       [[ -n "$name" ]] && record_finding "Web Server" "$name" "$ver" "nmap" "deep" "" \
         "header" "http-server-header" "$hdr" "$TARGET_URL"
     fi
@@ -2757,7 +2788,7 @@ _extract_versions_from_errors() {
         local val="${line#*:}"
         val="${val#"${val%%[![:space:]]*}"}"
         name="$(printf '%s' "$val" | sed -E 's/[\/ ].*$//')"
-        ver="$(printf '%s' "$val" | sed -nE 's/^[^0-9]*([0-9]+(\.[0-9]+){0,4}).*/\1/p')"
+        ver="$(banner_version "$val")"
         [[ -n "$name" ]] && record_finding "$(guess_category "$name")" "$name" "$ver" "fallback-curl" "deep" "" \
           "header" "${line%%:*}" "$val" "$TARGET_URL"
         ;;
