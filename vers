@@ -1084,8 +1084,8 @@ normalize_tech() {
     "amazon cloudfront"|"amazon-cloudfront") printf 'Amazon CloudFront' ;;
     "adobe experience manager"|"adobe-experience-manager"|"aem") printf 'Adobe Experience Manager' ;;
     "jquery") printf 'jQuery' ;;
-    "jquery ui") printf 'jQuery UI' ;;
-    "jquery migrate") printf 'jQuery Migrate' ;;
+    "jquery ui"|"jquery-ui") printf 'jQuery UI' ;;
+    "jquery migrate"|"jquery-migrate") printf 'jQuery Migrate' ;;
     "react"|"react.js"|"reactjs") printf 'React' ;;
     "vue"|"vue.js"|"vuejs") printf 'Vue.js' ;;
     "angular"|"angularjs"|"angular.js") printf 'Angular' ;;
