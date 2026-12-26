@@ -656,6 +656,8 @@ assert_eq "3.18.1" "$(library_version page '"base":"http://h/lib/yuilib/3.18.1/"
 assert_eq "3.2.2" "$(library_version page 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js' MathJax)" "MathJax"
 assert_eq "5.3.3" "$(library_version css '* Bootstrap  v5.3.3 (https://getbootstrap.com/)' Bootstrap)" "Bootstrap"
 assert_eq "6.7.2" "$(library_version css '* Font Awesome Free 6.7.2 by @fontawesome' 'Font Awesome')" "Font Awesome"
+sed 's/$/\r/' "$LIBRARY_SIGNATURES_DB" > "$TEST_TMP/crlf.tsv"
+assert_eq "2.3.7" "$(LIBRARY_SIGNATURES_DB="$TEST_TMP/crlf.tsv"; library_version js '@license RequireJS 2.3.7 Copyright' RequireJS)" "signatures with Windows line endings"
 assert_eq "none" "$(library_version css 'Works with Bootstrap v5.3.3' Bootstrap)" "a mention is not a signature"
 
 # ---------------------------------------------------------------------------
@@ -679,6 +681,11 @@ record_finding "CMS" "Moodle" "" "httpx" "probing" >/dev/null 2>&1
 stage_deep_release_files >/dev/null 2>&1
 assert_eq "4.1.5" "${FINDINGS_VERSION[Moodle]:-}" "version from matching files, unknown copies ignored"
 assert_eq "Exact" "${FINDINGS_CONFIDENCE[Moodle]:-}" "one release left is an exact version"
+reset_findings
+sed -i 's/$/\r/' "$RELEASE_FILES_DB"
+record_finding "CMS" "Moodle" "" "httpx" "probing" >/dev/null 2>&1
+stage_deep_release_files >/dev/null 2>&1
+assert_eq "4.1.5" "${FINDINGS_VERSION[Moodle]:-}" "same version from a table with Windows line endings"
 record_finding "Technology" "PasswordField" "" "whatweb" "probing" >/dev/null 2>&1
 assert_eq "" "${FINDINGS_VERSION[Passwordfield]:-}${FINDINGS_VERSION[PasswordField]:-}" "a login form is not a technology"
 

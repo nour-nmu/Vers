@@ -2412,6 +2412,10 @@ import_retire_results() {
   done < "$RETIRE_RESULTS_FILE"
 }
 
+# A data file without the carriage returns that Git adds to text files on Windows: one left
+# in the last column would silently break every comparison with it.
+read_table() { tr -d '\r' < "$1"; }
+
 # Record the libraries whose signature for KIND (page, js or css) is in FILE.
 match_library_signatures() {
   local kind="$1" file="$2" url="$3" tech where regex hit
@@ -2421,7 +2425,7 @@ match_library_signatures() {
       record_finding "JavaScript" "$tech" "$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1)" \
         "library-signatures" "probing" "" "javascript_library" "$tech" "$hit" "$url" "medium"
     done < <(grep -aoE -- "$regex" "$file" | sort -u | head -n 5 || true)
-  done < "$LIBRARY_SIGNATURES_DB"
+  done < <(read_table "$LIBRARY_SIGNATURES_DB")
 }
 
 stage_probing_library_signatures() {
@@ -3371,18 +3375,18 @@ stage_deep_release_files() {
       fetch_page "${TARGET_URL%/}${path}" > "$body"
       [[ -s "$body" ]] || continue
       version="$(awk -F'\t' -v t="$tech" -v p="$path" -v h="$(git_blob_id "$body")" \
-        '$1 == t && $2 == p && $3 == h { print $4 }' "$RELEASE_FILES_DB")"
+        '$1 == t && $2 == p && $3 == h { print $4 }' <(read_table "$RELEASE_FILES_DB"))"
       [[ -n "$version" ]] || continue
       lists+="$version"$'\n'
       matched+="${matched:+, }$path"
-    done < <(awk -F'\t' -v t="$tech" '$1 == t && !seen[$2]++ { print $2 }' "$RELEASE_FILES_DB")
+    done < <(awk -F'\t' -v t="$tech" '$1 == t && !seen[$2]++ { print $2 }' <(read_table "$RELEASE_FILES_DB"))
     [[ -n "$lists" ]] || { log_verbose "No public file of $tech matches a known release"; continue; }
     version="$(printf '%s' "$lists" | narrow_releases)"
     # Not "high": a build made between two releases can have the same public files.
     level="medium"; [[ "$version" == *" - "* ]] && level="low"
     record_finding "$(guess_category "$tech")" "$tech" "$version" "release-files" "deep" "" \
       "asset_hash" "${matched%%, *}" "identical to release $version: $matched" "${TARGET_URL%/}${matched%%, *}" "$level"
-  done < <(awk -F'\t' '!/^#/ && !seen[$1]++ { print $1 }' "$RELEASE_FILES_DB")
+  done < <(awk -F'\t' '!/^#/ && !seen[$1]++ { print $1 }' <(read_table "$RELEASE_FILES_DB"))
 }
 
 # =============================================================================

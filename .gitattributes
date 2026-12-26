@@ -1,0 +1,4 @@
+# Vers runs on Linux, also from a Windows checkout: keep Linux line endings.
+vers text eol=lf
+*.sh text eol=lf
+*.tsv text eol=lf
