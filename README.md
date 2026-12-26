@@ -94,6 +94,8 @@ Vers runs three phases and a version-resolution loop.
 ### Phase A — Passive
 
 - `amass intel` and certificate-transparency (crt.sh) lookups.
+- Skipped for IP addresses, `localhost`, `*.local` and single-label names,
+  which public DNS/CT sources cannot know and should not be sent.
 - No direct probing of the target.
 - Produces subdomain hints, CDN/WAF hints, and occasional software strings from
   certificate metadata.
@@ -182,6 +184,12 @@ Source ranks influence confidence and conflict resolution:
 A high rank means the source is trusted more, not that a banner is guaranteed
 to be truthful.
 
+A banner gives a product a version only when the version directly follows the
+product's name: `Server: Apache (Ubuntu) PHP/8.1.2` is PHP 8.1.2 and Apache with
+an unknown version. Distribution package revisions are removed, so
+`7.4.33-1+deb11u5` is reported as `7.4.33`. The fix level of the package is
+therefore not visible in the version.
+
 ---
 
 ## Requirements and dependencies
@@ -216,7 +224,7 @@ to be truthful.
 
 | Variable | Purpose |
 | --- | --- |
-| `WPSCAN_API_TOKEN` | WPScan vulnerability API token. |
+| `WPSCAN_API_TOKEN` | Optional. WPScan fingerprints core, theme and plugin versions without it; a token only adds WPScan's own vulnerability data. Vers never enumerates WordPress users. |
 | `FINGERPRINTS_DB` | Override the path to `fingerprints.db`. |
 | `NO_COLOR` | Disable ANSI colors. |
 
@@ -277,6 +285,8 @@ npm install -g retire
 
 # Ruby
 gem install wpscan
+wpscan --update   # once: Vers runs WPScan with --no-update and it will not
+                  # scan until its local database has been downloaded
 # whatweb is often available as a distro package:
 sudo apt-get install -y whatweb
 
@@ -345,8 +355,7 @@ All examples below use supported CLI arguments.
 ### Include amass-discovered in-scope hosts
 
 ```bash
-./vers -u https://blog.example.com --include-discovered \
-  --wpscan-token "$WPSCAN_API_TOKEN"
+./vers -u https://blog.example.com --include-discovered
 ```
 
 ### CMS-only deep dive
@@ -388,6 +397,20 @@ All examples below use supported CLI arguments.
 | `0` | Completed. Findings may still be unresolved. |
 | `1` | Usage error, failed validation, missing core dependency, or export failure. |
 | `2` | Interrupted. |
+
+---
+
+## Redirects and scan scope
+
+You authorize a scan of one host, so Vers follows redirects only while they stay
+on that host (any port or scheme). If the target redirects elsewhere, for
+example `example.com` to `www.example.com` or to a login provider, Vers warns,
+does not follow, and reports only what the target itself shows. Scan the other
+host separately if you are authorized to. Wappy cannot be limited this way, so it
+is skipped for such targets.
+
+JavaScript files that the page loads from another host, such as a CDN, are still
+downloaded, as any browser would, so Retire.js can identify the library.
 
 ---
 

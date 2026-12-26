@@ -59,13 +59,22 @@ case "$tool" in
     ;;
   retire)
     out="$(get_arg --outputpath "$@")"
-    [[ -n "$out" ]] && cp "$FIX/retire.json" "$out"
+    # Like the real tool: libraries without known vulnerabilities need --verbose.
+    if [[ -n "$out" && " $* " == *" --verbose "* ]]; then
+      cp "$FIX/retire.json" "$out"
+    elif [[ -n "$out" ]]; then
+      jq '.data |= map(.results |= map(select(.vulnerabilities | length > 0)) | select(.results | length > 0))' \
+        "$FIX/retire.json" > "$out"
+    fi
     ;;
   testssl.sh|testssl)
     out="$(get_arg --jsonfile "$@")"
     [[ -n "$out" ]] && cp "$FIX/testssl.json" "$out"
     ;;
   nuclei)
+    if [[ -n "${VERS_FAKE_STDIN_LOG:-}" ]]; then
+      if [[ -p /dev/stdin ]]; then echo pipe; else echo other; fi >> "$VERS_FAKE_STDIN_LOG"
+    fi
     out="$(get_arg -o "$@")"
     [[ -n "$out" ]] && cp "$FIX/nuclei.jsonl" "$out"
     ;;
@@ -75,7 +84,7 @@ case "$tool" in
     ;;
   wpscan)
     out="$(get_arg --output "$@")"
-    [[ -n "$out" ]] && cp "$FIX/wpscan.json" "$out"
+    [[ -n "$out" ]] && cp "$FIX/${VERS_FAKE_WPSCAN_FIXTURE:-wpscan.json}" "$out"
     ;;
   droopescan)
     cat "$FIX/droopescan.json"
@@ -94,12 +103,13 @@ case "$tool" in
     # No banner in the mock environment.
     ;;
   curl)
-    out=""; hdr=""; url=""
+    out=""; hdr=""; url=""; fmt=""
     while (( $# )); do
       case "$1" in
         -o) out="${2:-}"; shift 2 ;;
         -D) hdr="${2:-}"; shift 2 ;;
-        -H|-A|--max-time|-w) shift 2 ;;
+        -w) fmt="${2:-}"; shift 2 ;;
+        -H|-A|--max-time) shift 2 ;;
         -X) shift 2 ;;
         -*) shift ;;
         *) url="$1"; shift ;;
@@ -112,18 +122,26 @@ case "$tool" in
       printf 'HTTP/1.1 200 OK\r\nServer: nginx/1.18.0\r\n' > "$hdr"
     fi
 
+    # VERS_FAKE_REDIRECTS: "from=to" pairs, space separated.
+    for pair in ${VERS_FAKE_REDIRECTS:-}; do
+      if [[ "$url" == "${pair%%=*}" ]]; then
+        [[ "$fmt" == *redirect_url* ]] && printf '%s' "${pair#*=}"
+        exit 0
+      fi
+    done
+
     body=""
     case "$url" in
       *crt.sh*) body="$(cat "$FIX/crtsh.json")" ;;
       *readme.html*) body="WordPress version 6.4.2" ;;
-      */feed/*) body='<generator>https://wordpress.org/?v=6.4.2</generator> WordPress.com' ;;
+      */feed/*) body="${VERS_FAKE_FEED:-<generator>https://wordpress.org/?v=6.4.2</generator> WordPress.com}" ;;
       *.js*) body='console.log("fake js");' ;;
       *.css*) body='/* fake css */' ;;
       *version.txt*) body='wordpress-6.4.2' ;;
-      *) body='<html><head><meta name="generator" content="WordPress 6.4.2"></head><body><script src="/app.js"></script><script src="/vendor.js"></script></body></html>' ;;
+      *) body="${VERS_FAKE_PAGE:-<html><head><meta name=\"generator\" content=\"WordPress 6.4.2\"></head><body><script src=\"/app.js\"></script><script src=\"/vendor.js\"></script></body></html>}" ;;
     esac
 
-    if [[ -n "$out" && "$out" != "/dev/null" ]]; then
+    if [[ -n "$out" ]]; then
       printf '%s' "$body" > "$out"
     elif [[ -z "$hdr" || "$hdr" != "-" ]]; then
       printf '%s' "$body"

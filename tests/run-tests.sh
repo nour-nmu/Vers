@@ -251,6 +251,8 @@ assert_eq "2" "${FINDINGS_VULN_COUNT[DOMPurify]:-0}" "retire vulnerability count
 assert_eq "1" "${FINDINGS_VULN[DOMPurify]:-0}" "retire marks technology vulnerable"
 assert_jq_jsonl 'length == 2' "$VULN_JSONL" "vulnerability records are separate"
 assert_jq_jsonl '.[] | select(.technology == "DOMPurify") | .vulnerability_ids | index("CVE-2024-45801") != null' "$VULN_JSONL" "retire CVE id retained"
+assert_jq_jsonl '.[] | select(.technology == "@angular/core") | .vulnerability_ids | index("GHSA-test-only-0001") != null' "$VULN_JSONL" "retire GitHub advisory id retained"
+assert_eq "9.13.1" "$(jq -rs 'map(select(.version == "9.13.1"))[0].version' "$FINDINGS_JSONL" 2>/dev/null)" "library without known vulnerabilities keeps its version"
 
 # ---------------------------------------------------------------------------
 banner "testssl fixture"
@@ -473,6 +475,160 @@ if export_results >/dev/null 2>&1; then
 else
   pass "malformed vulnerability JSON returns failure"
 fi
+
+# ---------------------------------------------------------------------------
+# Regressions found by running Vers against real scanners (2026-12-21).
+banner "real-scanner regressions"
+
+setup_env
+cp "$FIX/nuclei-waf.jsonl" "$NUCLEI_JSONL"
+import_nuclei_results >/dev/null 2>&1
+assert_eq "" "${FINDINGS_VERSION[Nginxgeneric]:-}" "nuclei waf-detect matcher is not a technology"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]}" "nuclei version template still parsed next to waf-detect"
+
+setup_env
+record_finding "Web Server" "nginx" "" "httpx" "probing"
+export VERS_FAKE_STDIN_LOG="$TEST_TMP/stdin.log"
+printf 'stdin left open by the caller\n' | stage_deep_nuclei >/dev/null 2>&1
+unset VERS_FAKE_STDIN_LOG
+assert_eq "other" "$(sort -u "$TEST_TMP/stdin.log")" "nuclei never inherits a piped stdin"
+
+setup_env
+record_finding "JavaScript" "jquery" "1.8.3" "retire" "probing"
+mark_vulnerable "jquery" "retire" 7 "CVE-2015-9251,CVE-2019-11358" "https://example.com/a.js"
+mark_vulnerable "jquery" "retire" 7 "CVE-2015-9251,CVE-2019-11358" "https://example.com/b.js"
+assert_eq "7" "${FINDINGS_VULN_COUNT[jQuery]}" "same advisories from two files are not double-counted"
+assert_eq "CVE-2015-9251,CVE-2019-11358" "${FINDINGS_VULN_IDS[jQuery]}" "vulnerability ids are de-duplicated"
+
+setup_env
+export VERS_FAKE_WPSCAN_FIXTURE="wpscan-aborted.json"
+stage_cms_wpscan >/dev/null 2>&1
+unset VERS_FAKE_WPSCAN_FIXTURE
+assert_eq "" "${FINDINGS_VERSION[WordPress]:-}" "aborted WPScan run records nothing"
+
+setup_env
+export VERS_FAKE_ARGLOG="$TEST_TMP/args.log"
+stage_cms_wpscan >/dev/null 2>&1
+WAF_DETECTED=1
+stage_cms_wpscan >/dev/null 2>&1
+unset VERS_FAKE_ARGLOG
+wp_open="$(grep '^wpscan' "$TEST_TMP/args.log" | sed -n 1p)"
+wp_waf="$(grep '^wpscan' "$TEST_TMP/args.log" | sed -n 2p)"
+assert_contains "$wp_open" "--enumerate p,t" "WPScan enumerates plugins/themes without needing a token"
+assert_true "WPScan never enumerates users or vulnerable-only lists" \
+  bash -c '[[ "$1" != *u1* && "$1" != *vp* && "$1" != *vt* ]]' _ "$wp_open"
+assert_contains "$wp_waf" "--enumerate t --detection-mode passive" "WPScan is passive when a WAF is detected"
+
+setup_env
+export VERS_FAKE_FEED='<rss><channel><generator>https://wordpress.org/?v=5.8.1</generator></channel></rss>'
+_cms_lightweight_confirm '<html><body>no generator here</body></html>' >/dev/null 2>&1
+unset VERS_FAKE_FEED
+assert_jq_jsonl 'any(.[]; .technology == "WordPress" and .evidence.type == "rss_generator" and .version == "5.8.1")' \
+  "$FINDINGS_JSONL" "lowercase wordpress.org feed generator is recognised"
+
+setup_env
+_cms_lightweight_confirm "<link href='/wp-content/themes/x/style.css?ver=1.4'><script src='/wp-includes/js/wp-embed.min.js?ver=5.8.1'></script><script src='/wp-includes/js/jquery/jquery.min.js?ver=3.6.0'></script>" >/dev/null 2>&1
+assert_eq "" "${FINDINGS_VERSION[Style]:-}" "style.css?ver= is not a JavaScript library"
+assert_eq "" "${FINDINGS_VERSION[Wp-embed]:-}${FINDINGS_VERSION[Wp-embed.min]:-}" "wp-embed?ver= is not a JavaScript library"
+assert_eq "3.6.0" "${FINDINGS_VERSION[jQuery]}" "known library ?ver= is still used"
+
+setup_env
+TARGET_HOST="127.0.0.1"
+export VERS_FAKE_ARGLOG="$TEST_TMP/passive.log"; : > "$VERS_FAKE_ARGLOG"
+stage_passive_amass >/dev/null 2>&1
+unset VERS_FAKE_ARGLOG
+assert_eq "" "$(cat "$TEST_TMP/passive.log")" "no amass/crt.sh lookup for an IP target"
+
+# ---------------------------------------------------------------------------
+# Redirects never widen the scan to another host
+# ---------------------------------------------------------------------------
+assert_eq "example.com" "$(url_host 'https://user:pw@Example.COM:8443/a?b#c')" "url_host strips everything but the host"
+assert_eq "example.com" "$(url_host 'http://example.com')" "url_host without a port"
+
+setup_env
+export VERS_FAKE_REDIRECTS="https://example.com=https://other.example.net/"
+export VERS_FAKE_ARGLOG="$TEST_TMP/redirect.log"; : > "$VERS_FAKE_ARGLOG"
+assert_eq "" "$(fetch_page https://example.com)" "a page behind an off-host redirect is not fetched"
+check_redirect_scope 2>"$TEST_TMP/redirect.err"
+assert_eq "https://other.example.net/" "$OFFHOST_REDIRECT" "off-host redirect is recorded"
+assert_contains "$(cat "$TEST_TMP/redirect.err")" "Not followed" "off-host redirect is reported to the user"
+stage_probing_wappy >/dev/null 2>&1
+_whatweb_run 1 "whatweb" "probing" >/dev/null 2>&1
+record_finding "CMS" "Moodle" "" "httpx" "probing" >/dev/null 2>&1   # nuclei runs only for unresolved versions
+stage_deep_nuclei >/dev/null 2>&1
+detect_waf >/dev/null 2>&1
+stage_probing_retire >/dev/null 2>&1
+assert_true "no tool is given the other host" \
+  bash -c '! grep -q other.example.net "$1"' _ "$VERS_FAKE_ARGLOG"
+assert_true "Wappy, which always follows redirects, is skipped" \
+  bash -c '! grep -q ^wappy "$1"' _ "$VERS_FAKE_ARGLOG"
+assert_contains "$(grep ^whatweb "$VERS_FAKE_ARGLOG")" "--follow-redirect=same-site" "WhatWeb stays on the host"
+assert_contains "$(grep ^nuclei "$VERS_FAKE_ARGLOG")" " -fhr " "nuclei stays on the host"
+unset VERS_FAKE_REDIRECTS VERS_FAKE_ARGLOG
+OFFHOST_REDIRECT=""
+
+setup_env
+export VERS_FAKE_REDIRECTS="http://example.com=https://example.com/ https://example.com/=https://EXAMPLE.com/home"
+assert_contains "$(fetch_page http://example.com)" "WordPress 6.4.2" "redirects on the same host are followed"
+TARGET_URL="http://example.com"; check_redirect_scope 2>/dev/null
+assert_eq "" "$OFFHOST_REDIRECT" "http to https on the same host is in scope"
+export VERS_FAKE_REDIRECTS="https://example.com/a=https://example.com/a"
+assert_eq "" "$(fetch_page https://example.com/a)" "a redirect loop ends"
+unset VERS_FAKE_REDIRECTS
+
+# ---------------------------------------------------------------------------
+# Second review (2026-12-24): versions that belong to something else, lost
+# versions of distribution builds, and scripts that were never fetched
+# ---------------------------------------------------------------------------
+banner "banner versions"
+assert_eq "2.4.49" "$(banner_version 'Apache/2.4.49 (Ubuntu) PHP/8.1.2')" "version of the leading product"
+assert_eq "9.4.11" "$(banner_version 'Jetty(9.4.11.v20180605)')" "version in parentheses directly after the name"
+assert_eq "" "$(banner_version 'Apache (Ubuntu) PHP/8.1.2')" "a hidden Apache version is not taken from PHP"
+assert_eq "" "$(banner_version 'Apache mod_fcgid/2.3.9')" "a hidden Apache version is not taken from a module"
+assert_eq "" "$(banner_version 'nginx (Ubuntu 18.04)')" "an OS release is not the nginx version"
+
+setup_env
+printf '%s\n' '{"url":"https://example.com","webserver":"Apache (CentOS) OpenSSL/1.0.2k-fips PHP/5.4.16"}' > "$HTTPX_JSON"
+export VERS_FAKE_SKIP_WRITE=1
+stage_probing_httpx >/dev/null 2>&1
+unset VERS_FAKE_SKIP_WRITE
+assert_eq "Unknown" "${FINDINGS_VERSION[Apache]:-}" "httpx: hidden server version stays Unknown"
+setup_env
+printf '80/tcp open  http    Apache httpd (PHP 5.4.16)\n443/tcp open  https   nginx 1.18.0 (Ubuntu)\n' > "$VERS_TMPDIR/nmap.txt"
+record_finding "Web Server" "Apache" "" "httpx" "probing" >/dev/null 2>&1
+confirm_nmap() { return 0; }
+NO_NMAP=0 MODE="standard" VERS_FAKE_SKIP_WRITE=1
+export VERS_FAKE_SKIP_WRITE
+stage_deep_nmap >/dev/null 2>&1
+unset VERS_FAKE_SKIP_WRITE
+assert_eq "Unknown" "${FINDINGS_VERSION[Apache]:-}" "nmap: PHP version is not Apache's"
+assert_eq "1.18.0" "${FINDINGS_VERSION[Nginx]:-}" "nmap: version directly after the name is read"
+
+banner "distribution builds"
+for pair in 1.0.2k-fips=1.0.2k 0.9.8e-fips-rhel5=0.9.8e 7.4.33-1+deb11u5=7.4.33 5.6.40-0+deb8u12=5.6.40 \
+            7.4.16-1+ubuntu20.04.1+deb.sury.org+1=7.4.16 '7.2.34-8+0~20201103.52+debian10~1.gbp=7.2.34' \
+            2.4.6-97.el7=2.4.6 9.5.0-rc1=9.5.0-rc1 8.0.0-dev=8.0.0-dev; do
+  assert_eq "${pair#*=}" "$(normalize_version "${pair%%=*}")" "upstream version of ${pair%%=*}"
+done
+setup_env
+record_banner_pairs "Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips PHP/5.4.16" "whatweb" "probing" >/dev/null 2>&1
+assert_eq "1" "${FINDINGS_CPE_READY[OpenSSL]:-0}" "OpenSSL on CentOS 7 is CPE-ready"
+assert_contains "${FINDINGS_EVIDENCE_JSON[OpenSSL]}" "CentOS" "the distribution stays visible in the evidence"
+
+setup_env
+record_finding "Language / Runtime" "PHP" "7.4.33-1+deb11u5" "whatweb" "probing" >/dev/null 2>&1
+record_banner_pairs "PHP/7.4.33-1+deb11u5" "whatweb" "probing" >/dev/null 2>&1
+assert_eq "0" "${FINDINGS_CONFLICT[PHP]:-0}" "one Debian version read in two ways is not a conflict"
+
+banner "script discovery"
+assert_eq "http://h:81/app/js/a.js" "$(resolve_url 'http://h:81/app/index.html?x=/y' 'js/a.js')" "relative to the page's folder"
+assert_eq "http://h:81/js/a.js" "$(resolve_url 'http://h:81' 'js/a.js')" "relative to a bare host"
+assert_eq "https://h/js/a.js" "$(resolve_url 'https://h/app/' '/js/a.js')" "relative to the root of the page's host"
+assert_eq "https://cdn/x.js" "$(resolve_url 'https://h/app/' '//cdn/x.js')" "scheme-relative"
+assert_eq "/a.js /b.js /c.js?x=1&y=2" \
+  "$(page_scripts '<script src=/a.js></script><SCRIPT defer
+     SRC="/b.js"></SCRIPT><script data-src="/no.js"></script><script src='"'/c.js?x=1&amp;y=2'"'>' | paste -sd' ' -)" \
+  "unquoted, upper-case, multi-line and escaped src"
 
 # ---------------------------------------------------------------------------
 printf '\n============================================\n'

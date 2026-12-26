@@ -1,0 +1,2 @@
+{"template-id":"waf-detect","info":{"name":"WAF Detection","tags":["waf","tech","misc"]},"matcher-name":"nginxgeneric","host":"https://example.com","matched-at":"https://example.com/"}
+{"template-id":"nginx-version","info":{"name":"Nginx version detect"},"extracted-results":["nginx/1.18.0"],"host":"https://example.com","matched-at":"https://example.com"}
