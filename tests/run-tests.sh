@@ -633,6 +633,30 @@ assert_eq "/a.js /b.js /c.js?x=1&y=2" \
   "unquoted, upper-case, multi-line and escaped src"
 
 # ---------------------------------------------------------------------------
+# Versions from public files (release-files.tsv)
+# ---------------------------------------------------------------------------
+banner "release files"
+assert_eq "4.1.5" "$(printf '4.1.4,4.1.5\n4.1.5,4.1.6,4.1.10\n' | narrow_releases)" "the only release with all files"
+assert_eq "4.1.9 - 4.1.10" "$(printf '4.1.8,4.1.9,4.1.10\n4.1.9,4.1.10\n' | narrow_releases)" "several releases stay a range, in number order"
+assert_eq "4.1.5 - 4.1.6" "$(printf '4.1.4,4.1.5\n4.1.6,4.1.7\n' | narrow_releases)" "a build between two releases is a range"
+printf 'hello\n' > "$TEST_TMP/blob"
+assert_eq "ce013625030ba8dba906f756967f9e9ca394464a" "$(git_blob_id "$TEST_TMP/blob")" "same id as git hash-object"
+
+setup_env
+RELEASE_FILES_DB="$TEST_TMP/release-files.tsv"
+page_id="$(fetch_page https://example.com > "$TEST_TMP/page"; git_blob_id "$TEST_TMP/page")"
+printf 'Moodle\t/a\t%s\t4.1.4,4.1.5\nMoodle\t/b\t%s\t4.1.5,4.1.6\nMoodle\t/c.js\t0000\t3.9.0\n' \
+  "$page_id" "$page_id" > "$RELEASE_FILES_DB"
+stage_deep_release_files >/dev/null 2>&1
+assert_eq "" "${FINDINGS_VERSION[Moodle]:-}" "nothing is asked for a product that was not detected"
+record_finding "CMS" "Moodle" "" "httpx" "probing" >/dev/null 2>&1
+stage_deep_release_files >/dev/null 2>&1
+assert_eq "4.1.5" "${FINDINGS_VERSION[Moodle]:-}" "version from matching files, unknown copies ignored"
+assert_eq "Exact" "${FINDINGS_CONFIDENCE[Moodle]:-}" "one release left is an exact version"
+record_finding "Technology" "PasswordField" "" "whatweb" "probing" >/dev/null 2>&1
+assert_eq "" "${FINDINGS_VERSION[Passwordfield]:-}${FINDINGS_VERSION[PasswordField]:-}" "a login form is not a technology"
+
+# ---------------------------------------------------------------------------
 printf '\n============================================\n'
 printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
