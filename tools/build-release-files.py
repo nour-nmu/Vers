@@ -5,9 +5,9 @@
     tools/build-release-files.py moodle.git > release-files.tsv
 
 Only file ids are read from the repository, never file contents. Run it again after new
-releases. PATHS was chosen so that together the files tell apart as many releases as
-possible; most are scripts and styles that every Moodle page needs, so servers do not
-block them.
+releases. PATHS was chosen so that the files together tell apart as many releases as
+possible. The scripts alone separate every pair of releases that differ in a script at
+all, because some servers block or change the stylesheet, .xml and .txt files.
 """
 
 import re
@@ -18,18 +18,42 @@ from collections import defaultdict
 OLDEST = (3, 5)
 PATHS = """
 theme/boost/style/moodle.css
-media/player/videojs/amd/build/video-lazy.min.js
-lib/amd/build/form-autocomplete.min.js
-lib/requirejs/moodle-config.js
-lib/form/amd/build/collapsesections.min.js
-mod/scorm/module.js
-lib/form/filemanager.js
-report/progress/amd/build/completion_override.min.js
-lib/editor/tiny/plugins/equation/amd/build/ui.min.js
-mod/forum/amd/build/discussion_list.min.js
 admin/environment.xml
 security.txt
 lib/upgrade.txt
+lib/amd/build/modal.min.js
+lib/editor/tiny/plugins/equation/amd/build/ui.min.js
+lib/amd/build/form-autocomplete.min.js
+course/format/amd/build/local/content.min.js
+lib/amd/build/paged_content_paging_bar.min.js
+lib/form/filemanager.js
+lib/form/amd/build/collapsesections.min.js
+media/player/videojs/amd/build/video-lazy.min.js
+comment/comment.js
+lib/editor/atto/plugins/link/yui/build/moodle-atto_link-button/moodle-atto_link-button-debug.js
+mod/scorm/module.js
+lib/requirejs/moodle-config.js
+mod/assign/feedback/editpdf/yui/build/moodle-assignfeedback_editpdf-editor/moodle-assignfeedback_editpdf-editor-debug.js
+lib/editor/atto/plugins/equation/yui/build/moodle-atto_equation-button/moodle-atto_equation-button-debug.js
+theme/boost/amd/build/drawers.min.js
+lib/editor/atto/yui/build/moodle-editor_atto-editor/moodle-editor_atto-editor-debug.js
+enrol/manual/amd/build/quickenrolment.min.js
+lib/editor/tiny/amd/build/editor.min.js
+mod/forum/amd/build/discussion_list.min.js
+report/progress/amd/build/completion_override.min.js
+lib/amd/build/tag.min.js
+lib/yui/build/moodle-core-dragdrop/moodle-core-dragdrop-debug.js
+lib/amd/build/templates.min.js
+customfield/amd/build/form.min.js
+lib/editor/tiny/amd/build/utils.min.js
+lib/requirejs/require.js
+mod/assign/amd/build/bulkactions/grading/bulk_actions.min.js
+calendar/amd/build/calendar_filter.min.js
+lib/amd/build/local/templates/loader.min.js
+lib/h5p/js/h5p.js
+mod/bigbluebuttonbn/amd/build/rooms.min.js
+privacy/export_files/general.js
+theme/boost/amd/build/loader.min.js
 """.split()
 
 

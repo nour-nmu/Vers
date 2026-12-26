@@ -107,6 +107,7 @@ Vers runs three phases and a version-resolution loop.
 - `Wappy` performs technology/version detection.
 - `WhatWeb` collects plugins and banners.
 - `Retire.js` scans downloaded JavaScript libraries.
+- Library versions in pages, scripts and styles, from `library-signatures.tsv` (RequireJS, YUI, core-js, MathJax, Bootstrap, Font Awesome, Plyr).
 - `testssl.sh` inspects the TLS terminator and service banners.
 
 ### Phase C — Deep dive
@@ -162,6 +163,7 @@ that are not installed are skipped with a warning.
 | `wafw00f` | WAF gate | Optional WAF fingerprinting before intrusive stages. |
 | `nc` | Deep fallback | Error-provocation fallback in `deep` mode. |
 | `fingerprints.db` | Deep | Local static-asset hash matches (optional database). |
+| `library-signatures.tsv` | Probing | Text in pages, scripts and styles that carries a library's version. |
 | `release-files.tsv` | Deep | Which release has which copy of a public file. Rebuild it with `tools/build-release-files.py`. |
 
 ### Source trust ranks
@@ -228,6 +230,7 @@ therefore not visible in the version.
 | --- | --- |
 | `WPSCAN_API_TOKEN` | Optional. WPScan fingerprints core, theme and plugin versions without it; a token only adds WPScan's own vulnerability data. Vers never enumerates WordPress users. |
 | `FINGERPRINTS_DB` | Override the path to `fingerprints.db`. |
+| `LIBRARY_SIGNATURES_DB` | Override the path to `library-signatures.tsv`. |
 | `RELEASE_FILES_DB` | Override the path to `release-files.tsv`. |
 | `NO_COLOR` | Disable ANSI colors. |
 

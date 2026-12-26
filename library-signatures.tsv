@@ -1,0 +1,12 @@
+# Text that a library's own files, or the page that loads them, carry with the version.
+# technology, where to look (page, js or css), extended regular expression. The version is the
+# last number with dots in the matched text. Retire.js covers jQuery and many others.
+RequireJS	js	@license RequireJS [0-9]+(\.[0-9]+)+
+RequireJS	js	RequireJS [0-9]+(\.[0-9]+)+ Copyright
+core-js	js	\("versions",\[\]\)\.push\(\{version:"[0-9]+(\.[0-9]+)+"
+core-js	js	\.push\(\{ ?version: ?["'][0-9]+(\.[0-9]+)+["'], ?mode:
+YUI	page	(/yuilib/|[?&]rollup/|yahooapis\.com/)[0-9]+(\.[0-9]+)+/
+MathJax	page	/(npm/)?mathjax[@/][0-9]+(\.[0-9]+)+/
+Plyr	page	(cdn\.plyr\.io/|/plyr[@/])[0-9]+(\.[0-9]+)+/
+Bootstrap	css	Bootstrap +v[0-9]+(\.[0-9]+)+ \(https?://getbootstrap\.com
+Font Awesome	css	Font Awesome (Free |Pro )?[0-9]+(\.[0-9]+)+ by @
