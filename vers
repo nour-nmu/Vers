@@ -20,6 +20,7 @@ readonly SCHEMA_VERSION="1.0"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FINGERPRINTS_DB="${FINGERPRINTS_DB:-${SCRIPT_DIR}/fingerprints.db}"
 RELEASE_FILES_DB="${RELEASE_FILES_DB:-${SCRIPT_DIR}/release-files.tsv}"
+LIBRARY_SIGNATURES_DB="${LIBRARY_SIGNATURES_DB:-${SCRIPT_DIR}/library-signatures.tsv}"
 
 TARGET_URL=""
 MODE="standard"          # passive | standard | deep
@@ -354,12 +355,14 @@ tech_identity() {
     Perl)               printf 'perl|perl|a|%s|%s' "" "" ;;
     OpenSSL)            printf 'openssl|openssl|a|%s|%s' "" "" ;;
     jQuery)             printf 'jquery|jquery|a|npm|jquery' ;;
-    "jQuery UI")        printf 'jquery|jquery_ui|a|npm|jquery-ui' ;;
+    "jQuery UI")        printf 'jqueryui|jquery_ui|a|npm|jquery-ui' ;;
     "jQuery Migrate")   printf 'jquery|jquery_migrate|a|npm|jquery-migrate' ;;
     React)              printf 'facebook|react|a|npm|react' ;;
     "Vue.js")           printf 'vuejs|vue|a|npm|vue' ;;
     Angular)            printf 'google|angular|a|npm|@angular/core' ;;
     Bootstrap)          printf 'getbootstrap|bootstrap|a|npm|bootstrap' ;;
+    YUI)                printf 'yahoo|yui|a|npm|yui' ;;
+    MathJax)            printf 'mathjax|mathjax|a|npm|mathjax' ;;
     Lodash)             printf 'lodash|lodash|a|npm|lodash' ;;
     "Moment.js")        printf 'momentjs|moment|a|npm|moment' ;;
     "Next.js")          printf 'vercel|next.js|a|npm|next' ;;
@@ -390,7 +393,6 @@ tech_identity() {
     "Adobe Experience Manager") printf 'adobe|experience_manager|a|%s|%s' "" "" ;;
     "Google Analytics") printf 'google|analytics|a|%s|%s' "" "" ;;
     "Google Tag Manager") printf 'google|tag_manager|a|%s|%s' "" "" ;;
-    "Font Awesome")     printf 'fontawesome|font_awesome|a|npm|@fortawesome/fontawesome-free' ;;
     TLS)                printf 'ietf|tls|p|%s|%s' "" "" ;;
     "HTTP/2")           printf 'ietf|http/2|p|%s|%s' "" "" ;;
     "HTTP/3")           printf 'ietf|http/3|p|%s|%s' "" "" ;;
@@ -939,6 +941,26 @@ page_scripts() {
     | sed -E "s/^.*[[:space:]][sS][rR][cC] *= *[\"']?//; s/^ +//; s/ +$//; s/&amp;/\&/g" || true
 }
 
+# Script URLs that inline code names instead of a <script src>, as module loaders such as
+# RequireJS do, often without ".js". Only on the page's own host: page (1), page URL (2).
+inline_script_urls() {
+  local ref
+  while IFS= read -r ref; do
+    ref="$(resolve_url "$2" "$ref")"
+    [[ "$(url_host "$ref")" == "$(url_host "$2")" ]] || continue
+    [[ "$ref" == *.js ]] || ref+=".js"
+    printf '%s\n' "$ref"
+  done < <(printf '%s' "$1" | sed 's#\\/#/#g' \
+    | grep -oE "[\"'](https?:/)?/[^\"' <>?]+\.(js|min)[\"']" | tr -d "\"'" | awk '!seen[$0]++' || true)
+}
+
+# Stylesheet URLs in a page, one per line.
+page_stylesheets() {
+  printf '%s' "$1" | tr '\n\r\t' '   ' | grep -oiE '<link[^>]*>' | grep -iE 'rel *= *["'\'']?stylesheet' \
+    | grep -oiE "[[:space:]]href *= *(\"[^\"]+|'[^']+|[^\"' >]+)" \
+    | sed -E "s/^ *[hH][rR][eE][fF] *= *[\"']?//; s/&amp;/\&/g" || true
+}
+
 # Set OFFHOST_REDIRECT to the first URL on another host that TARGET_URL redirects
 # to, if any.
 check_redirect_scope() {
@@ -968,7 +990,7 @@ first_live_url() {
 canonical_source() {
   case "${1:-unknown}" in
     amass-ct)            printf 'amass' ;;
-    fingerprints.db|release-files) printf 'fingerprints' ;;
+    fingerprints.db|release-files|library-signatures) printf 'fingerprints' ;;
     whatweb-aggressive)  printf 'whatweb' ;;
     fallback-curl|meta-generator|readme.html|rss-generator|asset-ver)
                          printf 'vers' ;;
@@ -1124,6 +1146,10 @@ normalize_tech() {
     "google analytics") printf 'Google Analytics' ;;
     "google tag manager") printf 'Google Tag Manager' ;;
     "font awesome") printf 'Font Awesome' ;;
+    "requirejs"|"require.js"|"require") printf 'RequireJS' ;;
+    "yui") printf 'YUI' ;;
+    "mathjax") printf 'MathJax' ;;
+    "core-js") printf 'core-js' ;;
     "http/3") printf 'HTTP/3' ;;
     "http/2") printf 'HTTP/2' ;;
     "tls") printf 'TLS' ;;
@@ -1720,7 +1746,7 @@ guess_category() {
     MySQL|MariaDB|PostgreSQL|MongoDB|Redis) printf 'Database' ;;
     HAProxy|F5|"AWS ELB") printf 'Load Balancer' ;;
     Schannel|TLS) printf 'TLS' ;;
-    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS") printf 'JavaScript' ;;
+    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS"|RequireJS|YUI|MathJax|core-js|Plyr) printf 'JavaScript' ;;
     Cloudflare|"Cloudflare Bot Management"|Akamai|Fastly|Sucuri|Incapsula|Modsecurity|Netlify|"Amazon CloudFront") printf 'WAF / CDN' ;;
     OpenSSL) printf 'Library' ;;
     Ubuntu|Debian|CentOS|"Amazon Linux"|"Windows Server") printf 'Operating System' ;;
@@ -1805,6 +1831,7 @@ register_default_plugins() {
     stage_probing_wappy
     stage_probing_whatweb
     stage_probing_retire
+    stage_probing_library_signatures
   )
   DEEP_STAGES=(
     stage_deep_whatweb_aggressive
@@ -2287,7 +2314,7 @@ stage_probing_retire() {
     page="$(fetch_page "$url")"
     [[ -n "$page" ]] || continue
     url="$(cat "$VERS_TMPDIR/page.url")"
-    scripts="$(page_scripts "$page")"
+    scripts="$(page_scripts "$page"; inline_script_urls "$page" "$url")"
     while IFS= read -r src; do
       [[ -z "$src" ]] && continue
       [[ "${src,,}" == data:* ]] && continue
@@ -2383,6 +2410,49 @@ import_retire_results() {
       log_warn "Retire.js: $name ${ver:-?} from ${origin:-unknown} has ${vuln_n} known vulnerabilities"
     fi
   done < "$RETIRE_RESULTS_FILE"
+}
+
+# Record the libraries whose signature for KIND (page, js or css) is in FILE.
+match_library_signatures() {
+  local kind="$1" file="$2" url="$3" tech where regex hit
+  while IFS=$'\t' read -r tech where regex; do
+    [[ "$where" == "$kind" ]] || continue
+    while IFS= read -r hit; do
+      record_finding "JavaScript" "$tech" "$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1)" \
+        "library-signatures" "probing" "" "javascript_library" "$tech" "$hit" "$url" "medium"
+    done < <(grep -aoE -- "$regex" "$file" | sort -u | head -n 5 || true)
+  done < "$LIBRARY_SIGNATURES_DB"
+}
+
+stage_probing_library_signatures() {
+  log_stage "Stage  ·  library versions in pages, scripts and styles"
+  [[ -f "$LIBRARY_SIGNATURES_DB" ]] || { log_warn "library-signatures.tsv not found — skipping"; return 0; }
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+  local url page href file="$VERS_TMPDIR/library.body" seen=$'\n'
+  while IFS= read -r url || [[ -n "$url" ]]; do
+    [[ -n "$url" ]] || continue
+    stage_delay
+    page="$(fetch_page "$url")"
+    [[ -n "$page" ]] || continue
+    url="$(cat "$VERS_TMPDIR/page.url")"
+    sed 's#\\/#/#g' <<< "$page" > "$file"
+    match_library_signatures page "$file" "$url"
+    while IFS= read -r href; do
+      [[ -n "$href" && "${href,,}" != data:* ]] || continue
+      href="$(resolve_url "$url" "$href")"
+      [[ "$seen" != *$'\n'"$href"$'\n'* ]] || continue
+      seen+="$href"$'\n'
+      stage_delay
+      rm -f "$file"
+      run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" -o "$file" "$href" 2>/dev/null || true
+      [[ -s "$file" ]] && match_library_signatures css "$file" "$href"
+    done < <(page_stylesheets "$page" | head -n 10)
+  done < "$LIVE_URLS_FILE"
+
+  # The scripts were downloaded for Retire.js.
+  while IFS=$'\t' read -r file url; do
+    match_library_signatures js "$JS_DIR/$file" "$url"
+  done < "$RETIRE_MAP_FILE"
 }
 
 _https_live() {

@@ -633,6 +633,32 @@ assert_eq "/a.js /b.js /c.js?x=1&y=2" \
   "unquoted, upper-case, multi-line and escaped src"
 
 # ---------------------------------------------------------------------------
+# Library versions in pages, scripts and styles (library-signatures.tsv)
+# ---------------------------------------------------------------------------
+banner "library signatures"
+assert_eq "http://h/js/jquery-3.7.1.min.js http://h/ui.js" \
+  "$(inline_script_urls "<script>var require = {paths: {jquery: 'http:\/\/h\/js\/jquery-3.7.1.min', ui: \"/ui.js\", x: 'http://other/x.min', t: '/not a script'}}</script>" http://h/ | paste -sd' ' -)" \
+  "scripts named in a module loader's settings, on the same host only"
+assert_eq "/a.css /b.css?x=1&y=2" \
+  "$(page_stylesheets '<link rel="icon" href="/i.png"><link rel=stylesheet href=/a.css><LINK
+     HREF="/b.css?x=1&amp;y=2" REL="stylesheet">' | paste -sd' ' -)" "stylesheets, not other links"
+setup_env
+library="$TEST_TMP/library"
+library_version() {  # <page|js|css> <text> <technology>
+  reset_findings
+  printf '%s\n' "$2" > "$library"
+  match_library_signatures "$1" "$library" "http://h/" >/dev/null 2>&1
+  printf '%s' "${FINDINGS_VERSION[$3]:-none}"
+}
+assert_eq "2.3.7" "$(library_version js ' * @license RequireJS 2.3.7 Copyright jQuery Foundation' RequireJS)" "RequireJS"
+assert_eq "3.15.0" "$(library_version js '(i[r]=n)})("versions",[]).push({version:"3.15.0",mode:"global"})' core-js)" "core-js"
+assert_eq "3.18.1" "$(library_version page '"base":"http://h/lib/yuilib/3.18.1/","2in3":"/yuilib/2in3/2.9.0/build/"' YUI)" "YUI, not its bundled version 2"
+assert_eq "3.2.2" "$(library_version page 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js' MathJax)" "MathJax"
+assert_eq "5.3.3" "$(library_version css '* Bootstrap  v5.3.3 (https://getbootstrap.com/)' Bootstrap)" "Bootstrap"
+assert_eq "6.7.2" "$(library_version css '* Font Awesome Free 6.7.2 by @fontawesome' 'Font Awesome')" "Font Awesome"
+assert_eq "none" "$(library_version css 'Works with Bootstrap v5.3.3' Bootstrap)" "a mention is not a signature"
+
+# ---------------------------------------------------------------------------
 # Versions from public files (release-files.tsv)
 # ---------------------------------------------------------------------------
 banner "release files"
