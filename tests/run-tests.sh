@@ -159,6 +159,8 @@ assert_eq "1.2.3" "$(normalize_version '1.2.3 (Ubuntu)')" "distro suffix strippe
 assert_eq "" "$(normalize_version 'DENY')" "DENY rejected as version"
 assert_eq "" "$(normalize_version 'max-age=2592000')" "header assignment rejected"
 assert_eq "jQuery" "$(normalize_tech 'jquery.min.js')" "asset suffix normalized"
+assert_eq "jQuery UI" "$(normalize_tech 'jquery-ui')" "Retire.js name of jQuery UI"
+assert_eq "jQuery Migrate" "$(normalize_tech 'jquery-migrate')" "Retire.js name of jQuery Migrate"
 assert_eq "Bootstrap" "$(normalize_tech 'bootstrap.min.css')" "css asset normalized"
 assert_eq "WP plugin akismet" "$(normalize_tech 'WP plugin akismet')" "plugin name preserved"
 assert_true "HSTS is noise" is_noise_technology "HSTS"
