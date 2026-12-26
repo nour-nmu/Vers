@@ -19,6 +19,7 @@ readonly SCRIPT_VERSION="3.0.0"
 readonly SCHEMA_VERSION="1.0"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FINGERPRINTS_DB="${FINGERPRINTS_DB:-${SCRIPT_DIR}/fingerprints.db}"
+RELEASE_FILES_DB="${RELEASE_FILES_DB:-${SCRIPT_DIR}/release-files.tsv}"
 
 TARGET_URL=""
 MODE="standard"          # passive | standard | deep
@@ -967,7 +968,7 @@ first_live_url() {
 canonical_source() {
   case "${1:-unknown}" in
     amass-ct)            printf 'amass' ;;
-    fingerprints.db)     printf 'fingerprints' ;;
+    fingerprints.db|release-files) printf 'fingerprints' ;;
     whatweb-aggressive)  printf 'whatweb' ;;
     fallback-curl|meta-generator|readme.html|rss-generator|asset-ver)
                          printf 'vers' ;;
@@ -1169,6 +1170,7 @@ is_noise_technology() {
     "www-authenticate"|"alt-svc"|"referrer-policy"|\
     "permissions-policy"|"feature-policy"|"uncommonheaders"|\
     "country"|"ip"|"title"|"html5"|"script"|"metagenerator"|\
+    "passwordfield"|"email"|"frame"|"object"|\
     "httpserver"|"open graph"|"open-graph-protocol"|"priority hints"|\
     "priority-hints")
       return 0
@@ -1809,6 +1811,7 @@ register_default_plugins() {
     stage_deep_nuclei
     route_cms_scanners
     stage_deep_fingerprints
+    stage_deep_release_files
     stage_deep_nmap
     stage_deep_error_provocation
   )
@@ -2538,15 +2541,18 @@ stage_deep_nuclei() {
   local rc=0
   # stdin must be /dev/null: nuclei reads extra targets from a non-TTY stdin
   # and blocks until the timeout when Vers is run by another program.
+  # It sends hundreds of requests, so on a distant website it needs longer than the other
+  # tools, and one slow request must not use up the time.
+  local TIMEOUT_SECS=$(( TIMEOUT_SECS * 4 ))
   run_timed nuclei -l "$LIVE_URLS_FILE" -t http/technologies/ -silent -nc -duc -fhr \
-    -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
+    -jsonl -timeout 10 -o "$NUCLEI_JSONL" \
     </dev/null >/dev/null 2>"$VERS_TMPDIR/nuclei.err" || rc=$?
 
   if [[ ! -s "$NUCLEI_JSONL" ]]; then
     log_verbose "nuclei technologies set produced nothing (rc=$rc) — trying -tags tech,tech-detect"
     rc=0
     run_timed nuclei -l "$LIVE_URLS_FILE" -tags tech,tech-detect -silent -nc -duc -fhr \
-      -jsonl -timeout "$TIMEOUT_SECS" -o "$NUCLEI_JSONL" \
+      -jsonl -timeout 10 -o "$NUCLEI_JSONL" \
       </dev/null >/dev/null 2>>"$VERS_TMPDIR/nuclei.err" || rc=$?
   fi
 
@@ -3251,6 +3257,62 @@ stage_deep_fingerprints() {
         "asset_hash" "$path" "${algo}:${hash}" "${TARGET_URL%/}${path}"
     fi
   done < "$FINGERPRINTS_DB"
+}
+
+# Git's id of a file: the hash that release-files.tsv lists.
+git_blob_id() {
+  { printf 'blob %s\0' "$(wc -c < "$1" | tr -d ' ')"; cat "$1"; } | sha1sum | cut -d' ' -f1
+}
+
+# Releases (stdin: one comma-separated list per matching file) -> "exact version", or
+# "lowest - highest" if the files cannot tell the releases apart. If no release contains
+# all files, the website runs a build between two releases: that is a range as well.
+narrow_releases() {
+  awk -F, '
+    { files++
+      for (i = 1; i <= NF; i++) { seen[$i]++; order[$i] = 1 }
+      if (files == 1 || newer($1, low)) low = $1
+      if (files == 1 || newer(high, $NF)) high = $NF }
+    function newer(a, b,   x, y, i) {
+      split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0
+      return 0 }
+    END {
+      for (v in order) if (seen[v] == files) {
+        if (!n++) first = last = v
+        if (newer(first, v)) first = v
+        if (newer(v, last)) last = v }
+      if (!n) { first = newer(low, high) ? high : low; last = newer(low, high) ? low : high }
+      if (files) print (first == last ? first : first " - " last) }'
+}
+
+# Compare public files of a detected product with the copies in each of its releases.
+stage_deep_release_files() {
+  log_stage "Stage  ·  public files compared with known releases"
+  [[ -f "$RELEASE_FILES_DB" ]] || { log_warn "release-files.tsv not found — skipping"; return 0; }
+  local tech path body lists version matched level
+  while IFS= read -r tech; do
+    [[ -n "${FINDINGS_VERSION[$tech]:-}" ]] || continue   # only products already seen
+    version_found "$tech" && continue
+    lists="" matched=""
+    while IFS= read -r path; do
+      stage_delay
+      body="$VERS_TMPDIR/release.body"
+      fetch_page "${TARGET_URL%/}${path}" > "$body"
+      [[ -s "$body" ]] || continue
+      version="$(awk -F'\t' -v t="$tech" -v p="$path" -v h="$(git_blob_id "$body")" \
+        '$1 == t && $2 == p && $3 == h { print $4 }' "$RELEASE_FILES_DB")"
+      [[ -n "$version" ]] || continue
+      lists+="$version"$'\n'
+      matched+="${matched:+, }$path"
+    done < <(awk -F'\t' -v t="$tech" '$1 == t && !seen[$2]++ { print $2 }' "$RELEASE_FILES_DB")
+    [[ -n "$lists" ]] || { log_verbose "No public file of $tech matches a known release"; continue; }
+    version="$(printf '%s' "$lists" | narrow_releases)"
+    # Not "high": a build made between two releases can have the same public files.
+    level="medium"; [[ "$version" == *" - "* ]] && level="low"
+    record_finding "$(guess_category "$tech")" "$tech" "$version" "release-files" "deep" "" \
+      "asset_hash" "${matched%%, *}" "identical to release $version: $matched" "${TARGET_URL%/}${matched%%, *}" "$level"
+  done < <(awk -F'\t' '!/^#/ && !seen[$1]++ { print $1 }' "$RELEASE_FILES_DB")
 }
 
 # =============================================================================

@@ -115,6 +115,7 @@ Vers runs three phases and a version-resolution loop.
 - `nuclei` technology templates.
 - CMS router: `WPScan`, `Droopescan`, `CMSmap`, `JoomScan`.
 - Static asset fingerprints from `fingerprints.db`.
+- Public files compared with known releases from `release-files.tsv`, for a detected product without a version (Moodle 3.5 and later). A build made between two releases can have the same public files as the next release, so the confidence is never above medium.
 - `nmap -sV` last, after WAF detection and confirmation.
 - Custom error-provocation fallback in `deep` mode only.
 
@@ -161,6 +162,7 @@ that are not installed are skipped with a warning.
 | `wafw00f` | WAF gate | Optional WAF fingerprinting before intrusive stages. |
 | `nc` | Deep fallback | Error-provocation fallback in `deep` mode. |
 | `fingerprints.db` | Deep | Local static-asset hash matches (optional database). |
+| `release-files.tsv` | Deep | Which release has which copy of a public file. Rebuild it with `tools/build-release-files.py`. |
 
 ### Source trust ranks
 
@@ -226,6 +228,7 @@ therefore not visible in the version.
 | --- | --- |
 | `WPSCAN_API_TOKEN` | Optional. WPScan fingerprints core, theme and plugin versions without it; a token only adds WPScan's own vulnerability data. Vers never enumerates WordPress users. |
 | `FINGERPRINTS_DB` | Override the path to `fingerprints.db`. |
+| `RELEASE_FILES_DB` | Override the path to `release-files.tsv`. |
 | `NO_COLOR` | Disable ANSI colors. |
 
 ---
