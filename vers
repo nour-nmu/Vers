@@ -1207,6 +1207,7 @@ normalize_tech() {
     "ejs") printf 'EJS' ;;
     "tanstack query") printf 'TanStack Query' ;;
     "swr") printf 'SWR' ;;
+    "lucide"|"lucide-react"|"lucide-vue-next") printf 'Lucide' ;;
     "http/3") printf 'HTTP/3' ;;
     "http/2") printf 'HTTP/2' ;;
     "tls") printf 'TLS' ;;
@@ -2649,6 +2650,11 @@ stage_probing_library_signatures() {
   done < "$RETIRE_MAP_FILE"
 }
 
+# The major version of a technology that states only that, such as "6".
+tech_major() {
+  [[ "${FINDINGS_CONFIDENCE[$1]:-}" != Major ]] || printf '%s' "${FINDINGS_VERSION[$1]%%.*}"
+}
+
 # Compare the functions in the page's scripts with those in each release of common libraries.
 # Build tools remove version numbers from packed scripts, but the functions stay recognizable.
 stage_probing_library_functions() {
@@ -2664,10 +2670,12 @@ stage_probing_library_functions() {
     log_warn "Packed libraries could not be compared: $(head -n 1 "$VERS_TMPDIR/bundle.err" | cut -c1-200)"
     return 0
   fi
-  local name version matched seen file url found level
+  local name version matched seen file url found level major
   while IFS=$'\x1f' read -r name version matched seen file; do
     # A version that the library states itself is better than a comparison.
     version_found "$name" && continue
+    major="$(tech_major "$name")"
+    [[ -z "$major" ]] || version="$(jq -r --arg n "$name" --arg m "$major" 'select(.name == $n) | .majors[$m] // .version' "$out")"
     found="" level="medium"
     [[ "$version" != *" - "* ]] || level="low"
     [[ -n "$version" ]] || { found="Inferred"; level="none"; }

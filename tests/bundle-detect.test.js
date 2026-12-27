@@ -56,7 +56,9 @@ test("beyond the listed releases no version is given", () => {
 test("releases that are only a little worse stay possible", () => {
   const both = [[1, 2]];
   const lib = library([...RELEASES, "2.1.0"], { ...always, d: both, e: both, f: [[1, 1]], g: [[1, 1]], h: [[2, 2]] });
-  assert.equal(compare(lib, seen("d", "e", "f", "g", "h")).version, "1.0.0 - 2.0.0");
+  const hit = compare(lib, seen("d", "e", "f", "g", "h"));
+  assert.equal(hit.version, "1.0.0 - 2.0.0");
+  assert.deepEqual(hit.majors, { 1: "1.0.0 - 1.2.0", 2: "2.0.0" });
 });
 
 test("a few functions, or functions of many releases, are not a library", () => {

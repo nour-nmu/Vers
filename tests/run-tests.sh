@@ -737,7 +737,7 @@ if node -e 'require("acorn"); require("acorn-walk")' 2>/dev/null; then
 fi
 
 (
-  node() { printf '%s\n' '{"name":"React Router","version":"6.21.0 - 6.24.0","matched":45,"seen":45,"script":"/x/page_1.js"}' \
+  node() { printf '%s\n' '{"name":"React Router","version":"6.21.0 - 7.0.0","majors":{"6":"6.21.0 - 6.24.0","7":"7.0.0"},"matched":45,"seen":45,"script":"/x/page_1.js"}' \
     '{"name":"Axios","version":"1.6.8","matched":88,"seen":88,"script":"/x/page_1.js"}' \
     '{"name":"Lodash","version":"","matched":70,"seen":78,"script":"/x/page_1.js"}' \
     '{"name":"jQuery","version":"1.0.0","matched":9,"seen":9,"script":"/x/page_1.js"}'; }
@@ -754,7 +754,7 @@ fi
   grep -o '"url":"https://h/a.js"' <<< "${FINDINGS_EVIDENCE_JSON[Axios]}" >> "$TEST_TMP/packed"
 )
 assert_eq '6.21.0 - 6.24.0|1.6.8|Unknown|3.7.1|0|"url":"https://h/a.js"' "$(cat "$TEST_TMP/packed")" \
-  "packed libraries: a range beats a major version, a stated version stays"
+  "packed libraries: the range within a stated major version, a stated version stays"
 versions_conflict "1.0.0 - 1.4.0" Range "1.3.0 - 1.9.0" Range; assert_eq "1" "$?" "ranges that overlap agree"
 versions_conflict "1.0.0 - 1.4.0" Range "1.5.0 - 1.9.0" Range; assert_eq "0" "$?" "ranges apart from each other conflict"
 

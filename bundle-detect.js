@@ -7,8 +7,10 @@
 // and larger numbers. So every function gets a print of those, and the prints are compared with
 // the ones of every release in library-functions.tsv.gz (made by tools/build-library-functions.js).
 //
-// Prints one JSON object per library: { name, version, matched, seen, releases, script }.
-// "version" is a release, a range such as "1.6.2 - 1.6.7", or "" when no version is certain.
+// Prints one JSON object per library: { name, version, majors, matched, seen, releases, script }.
+// "version" is a release, a range such as "6.27.0 - 7.0.0", or "" when no version is certain.
+// "majors" has the part of it for each major version, for libraries that state only that number:
+// { "6": "6.27.0 - 6.30.6", "7": "7.0.0" }.
 "use strict";
 
 const { createHash } = require("crypto");
@@ -92,7 +94,15 @@ function readReference(file) {
   return libraries;
 }
 
-/** The releases that explain the most prints: { matched, seen, version, releases } or null. */
+const majorOf = (release) => release.split(".")[0];
+
+/** Releases in order, as "1.2.0", "1.2.0 - 1.4.1" or "". */
+function asRange(releases) {
+  const [first = "", last = ""] = [releases[0], releases[releases.length - 1]];
+  return first === last ? first : `${first} - ${last}`;
+}
+
+/** The releases that explain the most prints: { matched, seen, version, majors, releases } or null. */
 function compare(library, prints) {
   const counts = new Array(library.releases.length + 1).fill(0); // differences, summed below
   let seen = 0;
@@ -121,8 +131,12 @@ function compare(library, prints) {
     to += 1;
   }
   const known = to < library.releases.length && (from >= 0 || !library.cut);
-  const [first, last] = [library.releases[Math.max(from, 0)], library.releases[Math.min(to, library.releases.length - 1)]];
-  return { matched, seen, releases: best.length, version: !known ? "" : first === last ? first : `${first} - ${last}` };
+  const fitting = known ? library.releases.slice(Math.max(from, 0), to + 1) : [];
+  const majors = {};
+  for (const major of new Set(fitting.map(majorOf))) {
+    majors[major] = asRange(fitting.filter((release) => majorOf(release) === major));
+  }
+  return { matched, seen, releases: best.length, version: asRange(fitting), majors };
 }
 
 /** All libraries of the reference that are in `scripts`: [{ file, text }]. */
