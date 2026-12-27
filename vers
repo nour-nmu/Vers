@@ -313,8 +313,7 @@ version_type_of() {
 version_is_refinement() {
   local a="${1:-}" b="${2:-}"
   [[ -z "$a" || -z "$b" || "$a" == "$b" ]] && return 1
-  [[ "$a" == "$b".* ]] && return 0
-  return 1
+  [[ "$a" == "$b".* || "$a" == "$b"-[0-9]* ]]  # 3.53.0-01 is build 01 of 3.53.0
 }
 
 # True when an exact version is compatible with a major-only version.
@@ -1113,6 +1112,17 @@ normalize_tech() {
     "weblogic"|"bea weblogic server"|"weblogic server") printf 'Oracle WebLogic Server' ;;
     "webmail") printf 'RoundCube' ;;
     "node-red") printf 'Node-RED' ;;
+    "consul"|"consul-hashicorp"|"hashicorp consul") printf 'HashiCorp Consul' ;;
+    "vault"|"hashicorp vault"|"hashicorp-vault") printf 'HashiCorp Vault' ;;
+    "nexus"|"nexus repository manager"|"nexus-repository-manager"|"nexus repository"|\
+    "sonatype nexus repository manager"|"sonatype-nexus-repository-manager") printf 'Sonatype Nexus' ;;
+    "elastic-database") printf 'Elasticsearch' ;;
+    "tornadoserver"|"tornado") printf 'Tornado' ;;
+    "sonarqubes") printf 'SonarQube' ;;
+    "airflow"|"apache airflow") printf 'Apache Airflow' ;;
+    "n8n"|"n8n.io") printf 'n8n' ;;
+    "neo4j") printf 'Neo4j' ;;
+    "opensearch") printf 'OpenSearch' ;;
     "nextcloud server") printf 'Nextcloud' ;;
     "apilayer-caddy") printf 'Caddy' ;;
     "jquery.datatables"|"datatables.net") printf 'DataTables' ;;
@@ -1231,7 +1241,7 @@ is_noise_technology() {
     "content-security-policy"|"cache-control"|"expires"|"pragma"|\
     "vary"|"etag"|"last-modified"|"age"|"date"|"connection"|\
     "transfer-encoding"|"accept-ranges"|"link"|"set-cookie"|\
-    "www-authenticate"|"alt-svc"|"referrer-policy"|\
+    "www-authenticate"|"basic"|"basic-auth"|"warning"|"alt-svc"|"referrer-policy"|\
     "permissions-policy"|"feature-policy"|"uncommonheaders"|\
     "country"|"ip"|"title"|"html5"|"script"|"metagenerator"|\
     "passwordfield"|"email"|"frame"|"object"|"poweredby"|\
@@ -3507,19 +3517,38 @@ narrow_releases() {
       if (files) print (first == last ? first : first " - " last) }'
 }
 
-# Read the version from a page that a detected product shows to every visitor, such as
-# Gitea's /api/v1/version. Nothing is asked for a product that was not seen.
+# The names that the page's title consists of: "Sign In - Airflow" has the parts "Sign In" and
+# "Airflow".
+title_parts() {
+  local file="$ARTIFACTS_DIR/browser.json"
+  [[ -s "$file" ]] || return 0
+  jq -r '.title // "" | gsub("[\u0000-\u001f]"; " ") | splits(" +(?:[-|·•–—:]|by) +|: +")
+    | gsub("^ +| +$"; "") | select(. != "")' "$file"
+}
+
+# Read the version from a page where a product shows it to every visitor, such as Gitea's
+# /api/v1/version. A product is asked when it was seen, or when the page's title names it. A
+# title alone proves nothing, so such a product is recorded only if its page answers.
 stage_deep_version_pages() {
   log_stage "Stage  ·  public version pages of detected products"
   [[ -f "$VERSION_PAGES_DB" ]] || { log_warn "version-pages.tsv not found — skipping"; return 0; }
-  local tech path regex hit version body="$VERS_TMPDIR/version.body"
-  while IFS=$'\t' read -r tech path regex; do
+  local tech path regex always hit version part body="$VERS_TMPDIR/version.body" home="$VERS_TMPDIR/home.body"
+  local -A titled=()
+  while IFS= read -r part; do
+    titled[$(normalize_tech "$part")]=1
+  done < <(title_parts)
+  while IFS=$'\t' read -r tech path regex always; do
     [[ -n "$tech" && "$tech" != \#* ]] || continue
     tech="$(normalize_tech "$tech")"
-    [[ -n "${FINDINGS_VERSION[$tech]:-}" ]] || continue
+    [[ -n "${FINDINGS_VERSION[$tech]:-}${titled[$tech]:-}${always:-}" ]] || continue
     version_found "$tech" && continue
-    stage_delay
-    fetch_page "${TARGET_URL%/}${path}" | tr '\r\n' '  ' > "$body"
+    if [[ "$path" == "/" && -f "$home" ]]; then
+      cp "$home" "$body"
+    else
+      stage_delay
+      fetch_page "${TARGET_URL%/}${path}" | tr '\r\n' '  ' > "$body"
+      [[ "$path" != "/" ]] || cp "$body" "$home"
+    fi
     hit="$(grep -aoiE -m 1 -- "$regex" "$body" | head -n 1 || true)"
     version="$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1 || true)"
     [[ -n "$version" ]] || continue

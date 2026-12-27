@@ -156,6 +156,10 @@ function detect(apps, page) {
     if (name) add(name, { version, confidence: 100, type: "js", location: variable, value: version });
   }
 
+  // The list tells Flask by Werkzeug, the server under it, whose version is not Flask's.
+  const flask = found.get("Flask");
+  if (flask?.type === "header") flask.version = "";
+
   // Three.js calls its version 0.130.0 "130".
   const three = found.get("Three.js");
   if (/^\d+$/.test(three?.version)) three.version = `0.${three.version}.0`;
@@ -192,6 +196,9 @@ function nameFinder(apps) {
   return (name) => names.get(key(name));
 }
 
+// Parts that Vue I18n ships inside itself. Their banners name no product.
+const INNER_PARTS = /^(core-base|shared|message-compiler|devtools-if)$/i;
+
 /**
  * Libraries that name themselves in a comment: "/*! Swiper 6.8.0", "@license DOMPurify 2.3.0".
  * A library that is not listed counts when it writes its version as "flatpickr v4.6.9".
@@ -204,7 +211,7 @@ function findBanners(listedName, scripts) {
     for (const match of [...text.matchAll(banner)].slice(0, 200)) {
       const own = match[2] === "v" && /^[a-z][\w.-]{2,30}$/i.test(match[1]) ? match[1] : "";
       const name = listedName(match[1].replace(/ PACKAGED$/, "")) || own;
-      if (!name) continue;
+      if (!name || INNER_PARTS.test(name)) continue;
       const value = match[0].replace(/\s+/g, " ").slice(0, 200);
       hits.push({ name, version: match[3], confidence: 100, type: "script", location: url, value });
     }
@@ -390,7 +397,7 @@ async function main([url, fingerprintsFile, scriptsFolder]) {
       fs.writeFileSync(path.join(scriptsFolder, file), script.text);
       return { file, url: script.url };
     });
-    process.stdout.write(JSON.stringify({ url: tab.url(), technologies, scripts: saved }) + "\n");
+    process.stdout.write(JSON.stringify({ url: tab.url(), title: await tab.title(), technologies, scripts: saved }) + "\n");
   } finally {
     await browser.close();
   }

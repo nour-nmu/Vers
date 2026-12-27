@@ -9,6 +9,7 @@ Adobe Flash	adobe	flash
 Adobe GoLive	adobe	golive
 Adobe RoboHelp	adobe	robohelp
 Akka HTTP	lightbend	akka_http
+Alertmanager	prometheus	alertmanager
 All in One SEO	aioseo	all_in_one_seo
 All in One SEO Pack	aioseo	all_in_one_seo
 AngularJS	angularjs	angularjs
@@ -130,6 +131,8 @@ Grafana	grafana	grafana
 GrapesJS	grapesjs	grapesjs
 Gunicorn	gunicorn	gunicorn
 Handlebars	handlebarsjs	handlebars
+HashiCorp Consul	hashicorp	consul
+HashiCorp Vault	hashicorp	vault
 Hasura	hasura	graphql_engine
 HCL Digital Experience	ibm	websphere_portal
 HCL Domino	ibm	lotus_domino
@@ -142,15 +145,18 @@ IBM WebSphere Application Server	ibm	websphere_application_server
 ImpressCMS	impresscms	impresscms
 ImpressPages	impresspages	impresspages_cms
 Indexhibit	indexhibit	indexhibit
+InfluxDB	influxdata	influxdb
 InstantCMS	instantcms	instantcms
 J2Store	j2store	j2store
 JBoss Web	redhat	jbossweb
 Jekyll	jekyllrb	jekyll
+Jellyfin	jellyfin	jellyfin
 Jenkins	jenkins	jenkins
 Jetty	eclipse	jetty
 JFrog Artifactory	jfrog	artifactory
 jQuery Validation	jqueryvalidation	jquery_validation
 JSZip	jszip_project	jszip
+Jupyter Server	jupyter	jupyter_server
 Kentico CMS	kentico	kentico_cms
 Keycloak	redhat	keycloak
 Kibana	elastic	kibana
@@ -206,9 +212,11 @@ Mura CMS	blueriver	muracms
 Mustache	mustache.js_project	mustache.js
 MyBB	mybb	mybb
 MySQL	mysql	mysql
+n8n	n8n	n8n
 Nagios	nagios	nagios
 NamelessMC	namelessmc	nameless
 Nelio Testing	neliosoftware	nelio_ab_testing
+Neo4j	neo4j	neo4j
 Nextcloud	nextcloud	nextcloud_server
 NextGEN Gallery	imagely	nextgen_gallery
 NexusPHP	nexusphp	nexusphp
@@ -225,6 +233,7 @@ Open-Xchange App Suite	open-xchange	app_suite
 OpenBSD httpd	openbsd	openbsd
 OpenCart	opencart	opencart
 OpenCms	alkacon	opencms
+OpenSearch	amazon	opensearch
 OpenX	openx	openx
 Optimizely Content Management	episerver	episerver
 Oracle Application Server	oracle	application_server
@@ -287,6 +296,7 @@ Socket.io	socket	socket.io
 Solidus	nebulab	solidus
 Solr	apache	solr
 SonarQube	sonarsource	sonarqube
+Sonarr	sonarr	sonarr
 Sonatype Nexus	sonatype	nexus_repository_manager
 SPIP	spip	spip
 Spring	vmware	spring_framework
@@ -307,6 +317,7 @@ Tengine	alibaba	tengine
 ThinkPHP	thinkphp	thinkphp
 thttpd	acme	thttpd
 TinyMCE	tiny	tinymce
+Tornado	tornadoweb	tornado
 Traefik	traefik	traefik
 TYPO3 CMS	typo3	typo3
 Umbraco	umbraco	umbraco_cms
@@ -315,7 +326,9 @@ Undertow	redhat	undertow
 Uvicorn	encode	uvicorn
 Varnish	varnish_cache_project	varnish_cache
 vBulletin	vbulletin	vbulletin
+Verdaccio	verdaccio	verdaccio
 VideoJS	videojs	video.js
+Vikunja	vikunja	vikunja
 Vite	vitejs	vite
 Vtiger	vtiger	vtiger_crm
 Wagtail	torchbox	wagtail

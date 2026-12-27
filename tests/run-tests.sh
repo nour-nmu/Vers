@@ -700,6 +700,18 @@ asked="$TEST_TMP/asked"; : > "$asked"
 assert_eq "1.20.0" "$(cat "$TEST_TMP/version")" "version from a public page"
 assert_eq "1" "$(wc -l < "$asked" | tr -d ' ')" "a page is asked for only when its product was seen without a version"
 
+printf 'Airflow\t/api/v1/version\t"version": *"[0-9]+(\\.[0-9]+)+\nVikunja\t/api\t"version":"[0-9]+(\\.[0-9]+)+\nNeo4j\t/\t"neo4j_version":"[0-9]+(\\.[0-9]+)+\talways\n' > "$VERSION_PAGES_DB"
+(
+  ARTIFACTS_DIR="$TEST_TMP/titled"; mkdir -p "$ARTIFACTS_DIR"
+  printf '{"title":"Sign In - Airflow | Vikunja"}' > "$ARTIFACTS_DIR/browser.json"
+  fetch_page() { case "$1" in *v1/version) printf '{"version": "2.5.1"}' ;; */) printf '{"neo4j_version":"5.5.0"}' ;; *) printf 'not here' ;; esac; }
+  stage_deep_version_pages >/dev/null 2>&1
+  printf '%s %s %s' "${FINDINGS_VERSION[Apache Airflow]:-}" "${FINDINGS_VERSION[Neo4j]:-}" "${FINDINGS_VERSION[Vikunja]:-none}" > "$TEST_TMP/version"
+)
+assert_eq "2.5.1 5.5.0 none" "$(cat "$TEST_TMP/version")" "a product named in the title counts only if its page answers"
+versions_conflict 3.53.0 Exact 3.53.0-01 Exact; assert_eq "1" "$?" "a build number refines a version"
+versions_conflict 1.0.0 Exact 1.0.0-beta Exact; assert_eq "0" "$?" "a pre-release is another version"
+
 record_finding "Technology" "Nextcloud" "27.0.0" "nuclei" "deep" >/dev/null 2>&1
 record_finding "Technology" "ownCloud" "27.0.0" "nuclei" "deep" >/dev/null 2>&1
 drop_lookalikes

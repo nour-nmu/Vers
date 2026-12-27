@@ -122,7 +122,8 @@ Vers runs three phases and a version-resolution loop.
 - Static asset fingerprints from `fingerprints.db`.
 - Public files compared with known releases from `release-files.tsv`, for a detected product without a version (Moodle 3.5 and later). A build made between two releases can have the same public files as the next release, so the confidence is never above medium.
 - Public version pages of a detected product without a version, from `version-pages.tsv`, such
-  as Gitea's `/api/v1/version`. No page is asked for a product that was not detected.
+  as Gitea's `/api/v1/version`. A page is read when its product was detected, or when the
+  title of the website names it.
 - `nmap -sV` last, after WAF detection and confirmation.
 - Custom error-provocation fallback in `deep` mode only.
 

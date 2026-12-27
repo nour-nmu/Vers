@@ -1,7 +1,9 @@
 # Public pages where a product tells every visitor its version.
 # technology as Vers names it, path, extended regular expression (upper and lower case are the
 # same, line breaks count as spaces). The version is the last number with dots in the matched
-# text. A page is read only when the product was already detected and its version is unknown.
+# text. A page is read only when its product was detected without a version, when the title of
+# the website names the product, or, with "always" in the fourth column, for every website. That
+# is for start pages whose text names the product. They share one request.
 WordPress	/wp-login.php	/wp-(admin|includes)/css/[^"' ]*\?ver=[0-9]+(\.[0-9]+)+
 WordPress	/feed/	<generator>https?://wordpress\.org/\?v=[0-9]+(\.[0-9]+)+
 WordPress	/wp-admin/install.php	/wp-(admin|includes)/css/[^"' ]*\?ver=[0-9]+(\.[0-9]+)+
@@ -28,3 +30,16 @@ Solr	/solr/admin/info/system?wt=json	"solr-spec-version":"[0-9]+(\.[0-9]+)+
 Traefik	/api/version	"Version":"[0-9]+(\.[0-9]+)+
 Node-RED	/settings	"httpNodeRoot":"[^"]*","version":"[0-9]+(\.[0-9]+)+
 Verdaccio	/	"version":"[0-9]+(\.[0-9]+)+
+HashiCorp Vault	/v1/sys/health	"version":"[0-9]+(\.[0-9]+)+
+HashiCorp Consul	/v1/agent/self	"Version": *"[0-9]+(\.[0-9]+)+
+n8n	/rest/settings	"versionCli":"[0-9]+(\.[0-9]+)+
+Zipkin	/info	\{"zipkin":\{"version":"[0-9]+(\.[0-9]+)+
+Alertmanager	/api/v2/status	"versionInfo":\{[^}]*"version":"[0-9]+(\.[0-9]+)+
+Vikunja	/api/v1/info	^ *\{"version":"v?[0-9]+(\.[0-9]+)+
+Portainer	/api/status	\{"Version":"[0-9]+(\.[0-9]+)+
+Jellyfin	/System/Info/Public	"Version":"[0-9]+(\.[0-9]+)+
+Apache Airflow	/api/v1/version	"version": *"[0-9]+(\.[0-9]+)+
+Mattermost	/api/v4/config/client?format=old	"Version":"[0-9]+(\.[0-9]+)+
+Jupyter Server	/api	^ *\{"version": *"[0-9]+(\.[0-9]+)+
+OpenSearch	/	"distribution" *: *"opensearch", *"number" *: *"[0-9]+(\.[0-9]+)+	always
+Neo4j	/	"neo4j_version" *: *"[0-9]+(\.[0-9]+)+	always
