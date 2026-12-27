@@ -2412,6 +2412,12 @@ _whatweb_run() {
       | ( .value.string // [] | if type=="array" then .[0] else . end ) as $str
       | [$name, ($ver // ""), ($str // "")] | @tsv
     ' "$json_file" 2>/dev/null || true)"
+    local other_csrf_cookie
+    other_csrf_cookie="$(jq -r '
+      [ (if type=="array" then .[] else . end) | .plugins.Cookies.string[]? ]
+      | if any(.[]; test("^(csrftoken$|django_)")) then empty
+        else first(.[] | select(test("csrftoken"; "i"))) // empty end
+    ' "$json_file" 2>/dev/null || true)"
     local name ver extra
     while IFS=$'\t' read -r name ver extra; do
       [[ -z "$name" ]] && continue
@@ -2432,6 +2438,9 @@ _whatweb_run() {
       # Many WhatWeb plugins describe a page, not a technology. Without a version, only
       # names that are technologies elsewhere count.
       is_listed "$name" || [[ -n "$ver" ]] || continue
+      # Its Django rule accepts any cookie with "csrftoken" in its name, such as "X-CSRFToken",
+      # which other frameworks set too. Django's own cookie is exactly "csrftoken".
+      [[ "$name" == Django && -n "$other_csrf_cookie" ]] && continue
       # It reads Matomo's change log, which does not name every release.
       [[ "${name,,}" == matomo ]] && ver=""
       record_finding "$(guess_category "$name")" "$name" "$ver" "$source" "$stage" "" \

@@ -787,6 +787,16 @@ assert_eq "4.1.5" "${FINDINGS_VERSION[Moodle]:-}" "same version from a table wit
 record_finding "Technology" "PasswordField" "" "whatweb" "probing" >/dev/null 2>&1
 assert_eq "" "${FINDINGS_VERSION[Passwordfield]:-}${FINDINGS_VERSION[PasswordField]:-}" "a login form is not a technology"
 
+setup_env
+mkdir -p "$TEST_TMP/cookie-fix"
+for case in 'X-CSRFToken|' 'csrftoken|Django' 'django_language|Django'; do
+  reset_findings
+  printf '[{"plugins":{"Cookies":{"string":["%s"]},"Django":{}}}]' "${case%|*}" > "$TEST_TMP/cookie-fix/whatweb.json"
+  VERS_FIXTURES="$TEST_TMP/cookie-fix" stage_probing_whatweb >/dev/null 2>&1
+  found=""; [[ -v FINDINGS_VERSION[Django] ]] && found="Django"
+  assert_eq "${case#*|}" "$found" "cookie ${case%|*}: Django only by its own cookies"
+done
+
 # ---------------------------------------------------------------------------
 printf '\n============================================\n'
 printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
