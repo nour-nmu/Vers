@@ -731,6 +731,32 @@ if command -v node >/dev/null; then
   node --test "$SCRIPT_DIR/tests/browser-detect.test.js" >/dev/null 2>&1
   assert_eq "0" "$?" "fingerprint comparison (node --test tests/browser-detect.test.js)"
 fi
+if node -e 'require("acorn"); require("acorn-walk")' 2>/dev/null; then
+  node --test "$SCRIPT_DIR/tests/bundle-detect.test.js" >/dev/null 2>&1
+  assert_eq "0" "$?" "packed library comparison (node --test tests/bundle-detect.test.js)"
+fi
+
+(
+  node() { printf '%s\n' '{"name":"React Router","version":"6.21.0 - 6.24.0","matched":45,"seen":45,"script":"/x/page_1.js"}' \
+    '{"name":"Axios","version":"1.6.8","matched":88,"seen":88,"script":"/x/page_1.js"}' \
+    '{"name":"Lodash","version":"","matched":70,"seen":78,"script":"/x/page_1.js"}' \
+    '{"name":"jQuery","version":"1.0.0","matched":9,"seen":9,"script":"/x/page_1.js"}'; }
+  timeout() { while [[ "$1" != node ]]; do shift; done; "$@"; }
+  reset_findings
+  mkdir -p "$JS_DIR"; : > "$JS_DIR/page_1.js"
+  printf 'page_1.js\thttps://h/a.js\n' > "$RETIRE_MAP_FILE"
+  LIBRARY_FUNCTIONS_DB="$RETIRE_MAP_FILE"
+  record_finding "JavaScript" "React Router" "6" "library-signatures" "probing" "" "" "" "" "" "medium" >/dev/null 2>&1
+  record_finding "JavaScript" "jQuery" "3.7.1" "retire" "probing" >/dev/null 2>&1
+  stage_probing_library_functions >/dev/null 2>&1
+  printf '%s|' "${FINDINGS_VERSION["React Router"]}" "${FINDINGS_VERSION[Axios]}" "${FINDINGS_VERSION[Lodash]}" \
+    "${FINDINGS_VERSION[jQuery]}" "${FINDINGS_CONFLICT[jQuery]:-0}" > "$TEST_TMP/packed"
+  grep -o '"url":"https://h/a.js"' <<< "${FINDINGS_EVIDENCE_JSON[Axios]}" >> "$TEST_TMP/packed"
+)
+assert_eq '6.21.0 - 6.24.0|1.6.8|Unknown|3.7.1|0|"url":"https://h/a.js"' "$(cat "$TEST_TMP/packed")" \
+  "packed libraries: a range beats a major version, a stated version stays"
+versions_conflict "1.0.0 - 1.4.0" Range "1.3.0 - 1.9.0" Range; assert_eq "1" "$?" "ranges that overlap agree"
+versions_conflict "1.0.0 - 1.4.0" Range "1.5.0 - 1.9.0" Range; assert_eq "0" "$?" "ranges apart from each other conflict"
 
 # ---------------------------------------------------------------------------
 # Versions from public files (release-files.tsv)

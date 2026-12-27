@@ -19,6 +19,7 @@ const vm = require("vm");
 const LOAD_MS = Number(process.env.VERS_BROWSER_LOAD_MS) || 20000;
 const QUIET_MS = 5000; // at most this long for scripts that load more scripts
 const MAX_SCRIPTS = 80;
+const MAX_PARTS = 40; // scripts of other pages of the website, which this page only names
 const MAX_TEXT = 5_000_000; // characters of one file that are searched
 const MATCH_MS = 300; // for one expression, so that no page can keep the scan busy
 
@@ -139,7 +140,10 @@ function detect(apps, page) {
     for (const p of app.html ?? []) test(name, p, page.html, "html", "page");
     for (const p of app.css ?? []) test(name, p, page.css, "css", "styles");
     for (const p of app.scripts ?? []) {
-      test(name, p, scriptTexts, "script", scriptNames);
+      // One plain word, such as "nextui", is also a part of other names, such as "nextUi".
+      const word = /^[a-z]+$/.test(p) && new RegExp(`\\b${p}\\b`);
+      const texts = word ? scriptTexts.map((text) => (word.test(text) ? text : "")) : scriptTexts;
+      test(name, p, texts, "script", scriptNames);
     }
     for (const [key, p] of Object.entries(app.js ?? {})) {
       const value = page.js[key];
@@ -188,11 +192,17 @@ function detect(apps, page) {
   }));
 }
 
-/** A function that finds the listed spelling of a name: "chart" is "Chart.js". */
+/**
+ * A function that finds the listed spelling of a name: "chart" is "Chart.js". Only for what can
+ * be in a script: "Snap.js" is not the web server that the list calls "Snap".
+ */
 function nameFinder(apps) {
   const key = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/js$/, "");
   const names = new Map();
-  for (const name of Object.keys(apps)) names.set(key(name), names.has(key(name)) ? null : name);
+  for (const [name, app] of Object.entries(apps)) {
+    const onlyServer = app.headers && !app.js && !app.scriptSrc && !app.scripts && !app.dom;
+    if (!onlyServer) names.set(key(name), names.has(key(name)) ? null : name);
+  }
   return (name) => names.get(key(name));
 }
 
@@ -217,6 +227,30 @@ function findBanners(listedName, scripts) {
     }
   }
   return hits;
+}
+
+/**
+ * The scripts that `scripts` name but did not load. A packed website keeps the code of its other
+ * pages in files such as "./about-Ct0jJvB3.js" or "assets/about-Ct0jJvB3.js". Only on `host`.
+ */
+function namedScripts(scripts, host) {
+  const loaded = new Set(scripts.map((s) => s.url));
+  const named = new Set();
+  for (const { url, text } of scripts) {
+    if (new URL(url).hostname !== host) continue;
+    for (const [, address] of text.matchAll(/["'`]((?:\.{0,2}\/)?[\w@./-]{1,200}\.m?js)["'`]/g)) {
+      const file = address.split("/").pop();
+      // Names that a build tool made: they carry a hash, or stand in its own folder.
+      if (!/[-.]([\w-]*\d[\w-]*|[\w-]{8,})\.m?js$/.test(file) && !address.includes("_next/static/")) continue;
+      // "assets/a-1b2c.js" counts from the folder above when the script itself is in assets/.
+      const [folder] = address.split("/");
+      const parent = new URL(url).pathname.split("/").slice(-2, -1)[0];
+      const base = !/^[./]/.test(address) && folder === parent ? new URL("..", url) : url;
+      const { href, hostname } = new URL(address, base);
+      if (hostname === host && !loaded.has(href)) named.add(href);
+    }
+  }
+  return [...named].slice(0, MAX_PARTS);
 }
 
 function categoryOf(app) {
@@ -257,6 +291,8 @@ function readVersions() {
       if (value instanceof Element) continue;
       for (const key of ["version", "VERSION", "Version"]) {
         const version = value[key];
+        // Libraries that recognize browsers can hold the version of this browser.
+        if (navigator.userAgent.includes(`/${version}`)) continue;
         if (typeof version === "string" && /^\d+\.\d+[\w.+-]{0,30}$/.test(version)) {
           versions.push([`${name}.${key}`, version]);
           break;
@@ -354,6 +390,20 @@ async function main([url, fingerprintsFile, scriptsFolder]) {
 
     const loaded = (await Promise.all(files.slice(0, 2 * MAX_SCRIPTS))).filter(Boolean);
     const scripts = loaded.filter((f) => f.type === "script").slice(0, MAX_SCRIPTS);
+    const parts = await Promise.all(
+      namedScripts(scripts, host).map((address) =>
+        context.request
+          .get(address, { timeout: QUIET_MS, maxRedirects: 0 })
+          .then(async (response) => {
+            const isScript = /javascript/.test(response.headers()["content-type"] ?? "");
+            return response.ok() && isScript
+              ? { type: "script", url: address, text: (await response.text()).slice(0, MAX_TEXT) }
+              : null;
+          })
+          .catch(() => null),
+      ),
+    );
+    scripts.push(...parts.filter(Boolean));
     const globals = Object.values(apps).flatMap((app) => Object.keys(app.js ?? {}));
     const rules = Object.entries(apps).flatMap(([name, app]) =>
       Object.entries(app.dom ?? {}).map(([selector, checks]) => ({ name, selector, checks })),
@@ -413,4 +463,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { detect, parsePattern, readVersion };
+module.exports = { detect, namedScripts, parsePattern, readVersion };

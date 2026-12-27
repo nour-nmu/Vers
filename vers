@@ -21,11 +21,13 @@ readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FINGERPRINTS_DB="${FINGERPRINTS_DB:-${SCRIPT_DIR}/fingerprints.db}"
 RELEASE_FILES_DB="${RELEASE_FILES_DB:-${SCRIPT_DIR}/release-files.tsv}"
 LIBRARY_SIGNATURES_DB="${LIBRARY_SIGNATURES_DB:-${SCRIPT_DIR}/library-signatures.tsv}"
+LIBRARY_FUNCTIONS_DB="${LIBRARY_FUNCTIONS_DB:-${SCRIPT_DIR}/library-functions.tsv.gz}"
 VERSION_PAGES_DB="${VERSION_PAGES_DB:-${SCRIPT_DIR}/version-pages.tsv}"
 PRODUCT_NAMES_DB="${PRODUCT_NAMES_DB:-${SCRIPT_DIR}/product-names.tsv}"
 # Wappalyzer's list of technologies, as kept by projectdiscovery/wappalyzergo
 BROWSER_FINGERPRINTS="${BROWSER_FINGERPRINTS:-${SCRIPT_DIR}/fingerprints_data.json}"
 BROWSER_TIMEOUT_SECS=60
+BUNDLE_TIMEOUT_SECS=90
 
 TARGET_URL=""
 MODE="standard"          # passive | standard | deep
@@ -1006,7 +1008,7 @@ first_live_url() {
 canonical_source() {
   case "${1:-unknown}" in
     amass-ct)            printf 'amass' ;;
-    fingerprints.db|release-files|library-signatures|version-pages) printf 'fingerprints' ;;
+    fingerprints.db|release-files|library-signatures|library-functions|version-pages) printf 'fingerprints' ;;
     whatweb-aggressive)  printf 'whatweb' ;;
     fallback-curl|meta-generator|readme.html|rss-generator|asset-ver)
                          printf 'vers' ;;
@@ -1191,6 +1193,20 @@ normalize_tech() {
     "yui") printf 'YUI' ;;
     "mathjax") printf 'MathJax' ;;
     "core-js") printf 'core-js' ;;
+    "i18next") printf 'i18next' ;;
+    "date-fns") printf 'date-fns' ;;
+    "qs") printf 'qs' ;;
+    "elliptic") printf 'elliptic' ;;
+    "lottie-web") printf 'lottie-web' ;;
+    "limesurvey") printf 'LimeSurvey' ;;
+    "snipe-it") printf 'Snipe-IT' ;;
+    "ilias") printf 'ILIAS' ;;
+    "jsencrypt") printf 'JSEncrypt' ;;
+    "sanitize-html") printf 'sanitize-html' ;;
+    "markdown-it") printf 'markdown-it' ;;
+    "ejs") printf 'EJS' ;;
+    "tanstack query") printf 'TanStack Query' ;;
+    "swr") printf 'SWR' ;;
     "http/3") printf 'HTTP/3' ;;
     "http/2") printf 'HTTP/2' ;;
     "tls") printf 'TLS' ;;
@@ -1401,6 +1417,12 @@ version_in_range() {
     && [[ "$(version_compare_numeric "$v" "$hi")" != "1" ]]
 }
 
+# True when every release of the range has this major version.
+range_within_major() {
+  [[ "$2" =~ ^([0-9]+)[0-9.]*[[:space:]]*[-,][[:space:]]*([0-9]+)[0-9.]*$ ]] \
+    && [[ "${BASH_REMATCH[1]}" == "$1" && "${BASH_REMATCH[2]}" == "$1" ]]
+}
+
 range_major_matches() {
   local major="${1:-}" range="${2:-}"
   [[ "$range" =~ ^([0-9]+(\.[0-9]+)*)[[:space:]]*[-,][[:space:]]*([0-9]+(\.[0-9]+)*)$ ]] || return 1
@@ -1466,6 +1488,12 @@ versions_conflict() {
       range_major_matches "$b" "$a" && return 1
       return 0
       ;;
+    Range:Range)
+      # Ranges that share a release can both be right.
+      version_in_range "${a%% *}" "$b" && return 1
+      version_in_range "${b%% *}" "$a" && return 1
+      return 0
+      ;;
     *)
       return 0
       ;;
@@ -1480,6 +1508,10 @@ should_replace_version() {
   local old_type="${1:-Unknown}" old_vconf="${2:-none}" old_ver="${3:-}" old_src="${4:-unknown}"
   local new_type="${5:-Unknown}" new_vconf="${6:-none}" new_ver="${7:-}" new_src="${8:-unknown}"
   local old_tr new_tr old_cr new_cr
+
+  # "6.21.0 - 6.24.0" says more than "6".
+  [[ "$old_type:$new_type" == "Major:Range" ]] && range_within_major "$old_ver" "$new_ver" && return 0
+  [[ "$old_type:$new_type" == "Range:Major" ]] && range_within_major "$new_ver" "$old_ver" && return 1
 
   old_tr="$(version_type_rank "$old_type")"
   new_tr="$(version_type_rank "$new_type")"
@@ -1891,6 +1923,7 @@ register_default_plugins() {
     stage_probing_whatweb
     stage_probing_retire
     stage_probing_library_signatures
+    stage_probing_library_functions
   )
   DEEP_STAGES=(
     stage_deep_whatweb_aggressive
@@ -2614,6 +2647,34 @@ stage_probing_library_signatures() {
   while IFS=$'\t' read -r file url; do
     match_library_signatures js "$JS_DIR/$file" "$url"
   done < "$RETIRE_MAP_FILE"
+}
+
+# Compare the functions in the page's scripts with those in each release of common libraries.
+# Build tools remove version numbers from packed scripts, but the functions stay recognizable.
+stage_probing_library_functions() {
+  log_stage "Stage  ·  packed libraries compared with known releases"
+  if ! have_cmd node || [[ ! -f "$SCRIPT_DIR/bundle-detect.js" || ! -f "$LIBRARY_FUNCTIONS_DB" ]]; then
+    log_warn "Packed libraries skipped (optional): needs node, acorn, acorn-walk and library-functions.tsv.gz"
+    return 0
+  fi
+  local files=("$JS_DIR"/*.js) out="$ARTIFACTS_DIR/library-functions.jsonl"
+  [[ -f "${files[0]}" ]] || return 0
+  if ! timeout -k 5 "$BUNDLE_TIMEOUT_SECS" node "$SCRIPT_DIR/bundle-detect.js" "$LIBRARY_FUNCTIONS_DB" "${files[@]}" \
+      > "$out" 2> "$VERS_TMPDIR/bundle.err" </dev/null; then
+    log_warn "Packed libraries could not be compared: $(head -n 1 "$VERS_TMPDIR/bundle.err" | cut -c1-200)"
+    return 0
+  fi
+  local name version matched seen file url found level
+  while IFS=$'\x1f' read -r name version matched seen file; do
+    # A version that the library states itself is better than a comparison.
+    version_found "$name" && continue
+    found="" level="medium"
+    [[ "$version" != *" - "* ]] || level="low"
+    [[ -n "$version" ]] || { found="Inferred"; level="none"; }
+    url="$(awk -F'\t' -v f="$(basename "$file")" '$1 == f { print $2; exit }' "$RETIRE_MAP_FILE" 2>/dev/null || true)"
+    record_finding "$(guess_category "$name")" "$name" "$version" "library-functions" "probing" "$found" \
+      "javascript_library" "$name" "$matched of $seen recognized functions fit ${version:-no single known release}" "${url:-$TARGET_URL}" "$level"
+  done < <(jq -r '[.name, .version, .matched, .seen, .script] | map(tostring) | join("\u001f")' "$out")
 }
 
 _https_live() {

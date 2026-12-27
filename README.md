@@ -112,6 +112,10 @@ Vers runs three phases and a version-resolution loop.
 - `WhatWeb` collects plugins and banners.
 - `Retire.js` scans downloaded JavaScript libraries.
 - Library versions in pages, scripts and styles, from `library-signatures.tsv` (RequireJS, YUI, core-js, MathJax, Bootstrap, Font Awesome, Plyr), including libraries that a build tool put together in one script (React, React Router, Lenis, Framer Motion, Lucide, Tailwind CSS, shadcn/ui).
+- Libraries inside packed scripts (`bundle-detect.js`). Build tools remove version numbers and
+  rename variables, but keep property names, texts and larger numbers. Vers compares those, per
+  function, with every npm release of 99 libraries in `library-functions.tsv.gz`. The answer is
+  one release or a short range, and no version when the script fits no release well.
 - `testssl.sh` inspects the TLS terminator and service banners.
 
 ### Phase C — Deep dive
@@ -120,7 +124,7 @@ Vers runs three phases and a version-resolution loop.
 - `nuclei` technology templates.
 - CMS router: `WPScan`, `Droopescan`, `CMSmap`, `JoomScan`.
 - Static asset fingerprints from `fingerprints.db`.
-- Public files compared with known releases from `release-files.tsv`, for a detected product without a version (Moodle 3.5 and later). A build made between two releases can have the same public files as the next release, so the confidence is never above medium.
+- Public files compared with known releases from `release-files.tsv`, for a detected product without a version: Moodle, WordPress, Joomla, Drupal, Redmine, Matomo, MediaWiki, Nextcloud and the other products of `tools/products.tsv`. A build made between two releases can have the same public files as the next release, so the confidence is never above medium.
 - Public version pages of a detected product without a version, from `version-pages.tsv`, such
   as Gitea's `/api/v1/version`. A page is read when its product was detected, or when the
   title of the website names it.
@@ -172,9 +176,24 @@ that are not installed are skipped with a warning.
 | `fingerprints.db` | Deep | Local static-asset hash matches (optional database). |
 | `library-signatures.tsv` | Probing | Text in pages, scripts and styles that carries a library's version. |
 | `browser-detect.js` | Probing | Technologies in the page as a browser shows it. Optional: needs `node`, `playwright-core` (in `NODE_PATH`), a Chromium (`VERS_BROWSER`) and `fingerprints_data.json` from [wappalyzergo](https://github.com/projectdiscovery/wappalyzergo) (MIT). |
+| `bundle-detect.js` | Probing | Libraries inside packed scripts, from `library-functions.tsv.gz`. Optional: needs `node`, `acorn` and `acorn-walk` (in `NODE_PATH`). |
 | `version-pages.tsv` | Deep | Pages where a product shows its version to every visitor. |
 | `product-names.tsv` | All | NVD's vendor and product for a technology, each checked against NVD. |
 | `release-files.tsv` | Deep | Which release has which copy of a public file. Rebuild it with `tools/build-release-files.py`. |
+
+### Keeping the reference files fresh
+
+A release that is missing from a reference file looks like the ones beside it, so rebuild both
+files regularly. Each command only downloads what is new since its last run.
+
+```bash
+mkdir -p ../work/files ../work/functions
+tools/build-release-files.py ../work/files > /tmp/release-files.tsv && mv /tmp/release-files.tsv .
+npm install --prefix ../work/tools acorn@8 acorn-walk@8 esbuild pacote semver
+NODE_PATH=../work/tools/node_modules tools/build-library-functions.js ../work/functions
+```
+
+To add a product or a library, add a line to `tools/products.tsv` or `tools/libraries.tsv` first.
 
 ### Source trust ranks
 
@@ -244,7 +263,7 @@ therefore not visible in the version.
 | `BROWSER_FINGERPRINTS` | Override the path to `fingerprints_data.json`. |
 | `VERS_BROWSER` | The Chromium program that `browser-detect.js` starts. |
 | `VERSION_PAGES_DB`, `PRODUCT_NAMES_DB` | Override the paths to `version-pages.tsv` and `product-names.tsv`. |
-| `RELEASE_FILES_DB` | Override the path to `release-files.tsv`. |
+| `RELEASE_FILES_DB`, `LIBRARY_FUNCTIONS_DB` | Override the paths to `release-files.tsv` and `library-functions.tsv.gz`. |
 | `NO_COLOR` | Disable ANSI colors. |
 
 ---

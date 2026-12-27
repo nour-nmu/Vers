@@ -1,0 +1,30 @@
+# Products whose releases tools/build-release-files.py compares.
+# technology (the name that Vers uses), GitHub repository, folder of the repository that is
+# the web root (empty: all of it), folder of the website that the repository is (Drupal: core)
+Moodle	moodle/moodle		
+WordPress	WordPress/WordPress		
+Joomla	joomla/joomla-cms		
+Drupal	drupal/core		core/
+Redmine	redmine/redmine	public/	
+Matomo	matomo-org/matomo		
+Kanboard	kanboard/kanboard		
+RoundCube	roundcube/roundcubemail		
+MediaWiki	wikimedia/mediawiki		
+Nextcloud	nextcloud/server		
+ownCloud	owncloud/core		
+PrestaShop	PrestaShop/PrestaShop		
+OpenCart	opencart/opencart	upload/	
+phpBB	phpbb/phpbb	phpBB/	
+Zabbix	zabbix/zabbix	ui/	
+Cacti	Cacti/cacti		
+osTicket	osTicket/osTicket		
+SuiteCRM	salesagility/SuiteCRM		
+Dolibarr	Dolibarr/dolibarr	htdocs/	
+Piwigo	Piwigo/Piwigo		
+Concrete CMS	concretecms/concretecms		
+Open Journal Systems	pkp/ojs		
+LimeSurvey	LimeSurvey/LimeSurvey		
+Snipe-IT	grokability/snipe-it	public/	
+BookStack	BookStackApp/BookStack	public/	
+Chamilo	chamilo/chamilo-lms		
+ILIAS	ILIAS-eLearning/ILIAS		

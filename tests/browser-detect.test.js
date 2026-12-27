@@ -2,7 +2,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { detect, parsePattern, readVersion } = require("../browser-detect.js");
+const { detect, namedScripts, parsePattern, readVersion } = require("../browser-detect.js");
 
 const APPS = {
   "Shop CMS": {
@@ -20,6 +20,8 @@ const APPS = {
   Tracker: { cookies: { "trk_*": "" } },
   Slow: { scripts: [".+slowmark:([\\d.]+)\\;version:\\1"] },
   Stuck: { scripts: ["(a+)+$"] },
+  Snap: { cats: [22], headers: { server: "snap/([.\\d]+)\\;version:\\1" } },
+  "Next UI": { scripts: ["nextui"] },
 };
 const page = (parts) => ({
   headers: {}, cookies: [], meta: [], html: "", css: "", scriptUrls: [], scripts: [], js: {}, dom: [],
@@ -79,4 +81,25 @@ test("no expression can keep the scan busy", () => {
   assert.deepEqual(found({ scripts }), { Slow: "1.2.3" });
   assert.ok(Date.now() - start < 3000);
   assert.equal(parsePattern("(?<=broken"), null);
+});
+
+test("scripts of other pages are found by the names that a build tool gives them", () => {
+  const text = `const d=["assets/About-Ct0jJvB3.js","assets/about.css"];import("./Shop-x9Yz12.js");
+    import("https://other.test/a-1b2c.js");f("./plain.js");f("/_next/static/chunks/main.js")`;
+  const scripts = [
+    { url: "https://site.test/assets/index-BM5oEnij.js", text },
+    { url: "https://cdn.test/assets/x-1a.js", text: 'import("./y-2b.js")' },
+  ];
+  assert.deepEqual(namedScripts(scripts, "site.test"), [
+    "https://site.test/assets/About-Ct0jJvB3.js",
+    "https://site.test/assets/Shop-x9Yz12.js",
+    "https://site.test/_next/static/chunks/main.js",
+  ]);
+});
+
+test("a part of another name is not a technology", () => {
+  const script = (text) => ({ scripts: [{ url: "http://h/a.js", text }] });
+  assert.deepEqual(found(script("var nextUi = 1")), {});
+  assert.deepEqual(found(script('theme("nextui")')), { "Next UI": "" });
+  assert.deepEqual(found(script("/*! Snap.js v2.0.0 */")), { "Snap.js": "2.0.0" }, "not the server Snap");
 });

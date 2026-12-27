@@ -8,6 +8,7 @@ Adobe Experience Manager Franklin	adobe	experience_manager
 Adobe Flash	adobe	flash
 Adobe GoLive	adobe	golive
 Adobe RoboHelp	adobe	robohelp
+Ajv	ajv.js	ajv
 Akka HTTP	lightbend	akka_http
 Alertmanager	prometheus	alertmanager
 All in One SEO	aioseo	all_in_one_seo
@@ -68,6 +69,7 @@ Cotonti	cotonti	cotonti_siena
 CouchDB	apache	couchdb
 cPanel	cpanel	cpanel
 Craft CMS	craftcms	craft_cms
+crypto-js	crypto-js_project	crypto-js
 CubeCart	cubecart	cubecart
 DataLife Engine	dleviet	datalife_engine
 DataTables	datatables	datatables.net
@@ -82,17 +84,21 @@ DNN	dnnsoftware	dotnetnuke
 Docker	docker	engine
 Dojo	dojotoolkit	dojo
 DokuWiki	dokuwiki	dokuwiki
+Dolibarr	dolibarr	dolibarr
 DOMPurify	cure53	dompurify
 Dotclear	dotclear	dotclear
 Doxygen	doxygen	doxygen
 DreamWeaver	adobe	dreamweaver
 Drupal Commerce	commerceguys	commerce
 EC-CUBE	lockon	ec-cube
+ECharts	apache	echarts
+EJS	ejs	ejs
 Ektron CMS	ektron	ektron_content_management_system
 Elasticsearch	elastic	elasticsearch
 Eleanor CMS	eleanor-cms	eleanor_cms
 Elementor	elementor	website_builder
 Elgg	elgg	elgg
+elliptic	indutny	elliptic
 EmbedThis Appweb	embedthis	appweb
 Ember.js	emberjs	ember.js
 Envoy	envoyproxy	envoy
@@ -108,6 +114,7 @@ Flarum	flarum	flarum
 Flask	palletsprojects	flask
 Flurry Analytics	flurry	flurry-analytics-android
 FluxBB	fluxbb	fluxbb
+Forge	digitalbazaar	forge
 Fork CMS	fork-cms	fork_cms
 Formstone	formstone	formstone
 Foswiki	foswiki	foswiki
@@ -139,9 +146,13 @@ HCL Domino	ibm	lotus_domino
 HHVM	facebook	hhvm
 Highcharts	highcharts	highcharts
 highlight.js	highlightjs	highlight.js
+i18next	i18next	i18next
 IBM DataPower	ibm	datapower_gateway
 IBM HTTP Server	ibm	http_server
 IBM WebSphere Application Server	ibm	websphere_application_server
+ILIAS	ilias	ilias
+Immer	immer_project	immer
+Immutable.js	immutable-js	immutable
 ImpressCMS	impresscms	impresscms
 ImpressPages	impresspages	impresspages_cms
 Indexhibit	indexhibit	indexhibit
@@ -155,8 +166,11 @@ Jenkins	jenkins	jenkins
 Jetty	eclipse	jetty
 JFrog Artifactory	jfrog	artifactory
 jQuery Validation	jqueryvalidation	jquery_validation
+jsPDF	parall	jspdf
 JSZip	jszip_project	jszip
 Jupyter Server	jupyter	jupyter_server
+Kanboard	kanboard	kanboard
+KaTeX	katex	katex
 Kentico CMS	kentico	kentico_cms
 Keycloak	redhat	keycloak
 Kibana	elastic	kibana
@@ -175,11 +189,14 @@ LEPTON	lepton-cms	lepton
 Liferay	liferay	liferay_portal
 Lift	liftweb	lift
 Lighttpd	lighttpd	lighttpd
+LimeSurvey	limesurvey	limesurvey
 Lua	lua	lua
+Luxon	momentjs	luxon
 Magnolia CMS	magnolia-cms	magnolia_cms
 MailChimp	thinkshout	mailchimp
 Mailman	gnu	mailman
 MantisBT	mantisbt	mantisbt
+markdown-it	markdown-it_project	markdown-it
 Marked	marked_project	marked
 Matomo	matomo	matomo
 Matomo Analytics	matomo	matomo
@@ -197,12 +214,12 @@ Microsoft Word	microsoft	word
 Microweber	microweber	microweber
 MinIO	minio	minio
 MochiWeb	mochiweb_project	mochiweb
+Modified eCommerce	modified-shop	modified_ecommerce_shopsoftware
+MODX	modx	modx_revolution
 mod_perl	apache	mod_perl
 mod_python	apache	mod_python
 mod_ssl	modssl	mod_ssl
 mod_wsgi	modwsgi	mod_wsgi
-Modified eCommerce	modified-shop	modified_ecommerce_shopsoftware
-MODX	modx	modx_revolution
 MoinMoin	moinmo	moinmoin
 Mollom	acquia	mollom
 Mongrel	mongrel	mongrel
@@ -242,9 +259,11 @@ Oracle HTTP Server	oracle	http_server
 Oracle Web Cache	oracle	web_cache
 Oracle WebLogic Server	oracle	weblogic_server
 Orchard Core	orchardcore	orchard_core
+osTicket	enhancesoft	osticket
 Outlook Web App	microsoft	exchange_server
 ownCloud	owncloud	owncloud
 Pagekit	pagekit	pagekit
+Papa Parse	papaparse	papaparse
 Payara	payara	payara
 PayPal	paypal	paypal
 PHP-Nuke	phpnuke	php-nuke
@@ -254,13 +273,16 @@ phpMyAdmin	phpmyadmin	phpmyadmin
 phpPgAdmin	phppgadmin_project	phppgadmin
 Phusion Passenger	phusion	passenger
 Pimcore	pimcore	pimcore
+Piwigo	piwigo	piwigo
 Play	playframework	play_framework
 Plesk	plesk	plesk
 Pligg	pligg	pligg_cms
 Plone	plone	plone
 Plupload	plupload	plupload
 Portainer	portainer	portainer
+PostHog	posthog	posthog-js
 Powerfolio	pwrplugins	powerfolio
+Preact	preactjs	preact
 PrestaShop	prestashop	prestashop
 Prism	prismjs	prism
 PrivateBin	privatebin	privatebin
@@ -271,6 +293,7 @@ Prototype	prototypejs	prototype
 Pulse Secure	pulsesecure	pulse_connect_secure
 Puma	puma	puma
 Pygments	pygments	pygments
+qs	qs_project	qs
 Quick.CMS	opensolution	quick.cms
 Quill	slab	quill
 RabbitMQ	pivotal_software	rabbitmq
@@ -284,14 +307,17 @@ Ruby	ruby-lang	ruby
 Ruby on Rails	rubyonrails	rails
 Sakai	sakailms	sakai
 Salesforce	salesforce	*
+sanitize-html	apostrophecms	sanitize-html
 SAP Commerce Cloud	sap	commerce_cloud
 SeaweedFS	seaweedfs	seaweedfs
 Select2	select2	select2
 Sentry	sentry	sentry
 Shopware	shopware	shopware
+Showdown	showdownjs	showdown
 Simple Machines Forum	simplemachines	simple_machine_forum
 Sitecore	sitecore	experience_platform
 Sitepark IES	sitepark	information_enterprise_server
+Snipe-IT	snipeitapp	snipe-it
 Socket.io	socket	socket.io
 Solidus	nebulab	solidus
 Solr	apache	solr
@@ -306,6 +332,7 @@ Squiz Matrix	squiz	matrix
 Statamic	statamic	statamic
 Strapi	strapi	strapi
 Subversion	apache	subversion
+SuiteCRM	salesagility	suitecrm
 Summernote	summernote	summernote
 Svelte	svelte	svelte
 SvelteKit	svelte	sveltekit
@@ -324,6 +351,7 @@ Umbraco	umbraco	umbraco_cms
 Underscore.js	underscorejs	underscore
 Undertow	redhat	undertow
 Uvicorn	encode	uvicorn
+Validator.js	validator_project	validator
 Varnish	varnish_cache_project	varnish_cache
 vBulletin	vbulletin	vbulletin
 Verdaccio	verdaccio	verdaccio
@@ -349,3 +377,4 @@ Zabbix	zabbix	zabbix
 Zend	zend	zend_server
 Zeta Producer	zeta-producer	zeta_producer
 Zimbra	synacor	zimbra_collaboration_suite
+Zod	zod	zod
