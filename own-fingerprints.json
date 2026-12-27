@@ -1,0 +1,22 @@
+{
+  "apps": {
+    "Oracle PeopleSoft": {
+      "cats": [
+        53
+      ],
+      "cookies": {
+        "*PSJSESSIONID": "",
+        "PS_LOGINLIST": "",
+        "PS_TOKENEXPIRE": ""
+      },
+      "headers": {
+        "RespondingWithSignOnPage": ""
+      },
+      "html": [
+        "<(?:script|link)[^>]+(?:src|href)=[\"'][^\"']*/cs/[\\w-]+/cache[\\w-]*/PT_",
+        "action=[\"'][^\"']*/psp/[\\w-]+/[^\"']*cmd=login"
+      ],
+      "cpe": "cpe:2.3:a:oracle:peoplesoft_enterprise_peopletools:*:*:*:*:*:*:*:*"
+    }
+  }
+}
