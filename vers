@@ -21,6 +21,11 @@ readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FINGERPRINTS_DB="${FINGERPRINTS_DB:-${SCRIPT_DIR}/fingerprints.db}"
 RELEASE_FILES_DB="${RELEASE_FILES_DB:-${SCRIPT_DIR}/release-files.tsv}"
 LIBRARY_SIGNATURES_DB="${LIBRARY_SIGNATURES_DB:-${SCRIPT_DIR}/library-signatures.tsv}"
+VERSION_PAGES_DB="${VERSION_PAGES_DB:-${SCRIPT_DIR}/version-pages.tsv}"
+PRODUCT_NAMES_DB="${PRODUCT_NAMES_DB:-${SCRIPT_DIR}/product-names.tsv}"
+# Wappalyzer's list of technologies, as kept by projectdiscovery/wappalyzergo
+BROWSER_FINGERPRINTS="${BROWSER_FINGERPRINTS:-${SCRIPT_DIR}/fingerprints_data.json}"
+BROWSER_TIMEOUT_SECS=60
 
 TARGET_URL=""
 MODE="standard"          # passive | standard | deep
@@ -118,12 +123,18 @@ declare -A SOURCE_RANK=(
   [testssl]=80
   [retire]=70
   [wappy]=65
+  [browser]=62
   [whatweb]=60
   [nuclei]=55
   [httpx]=50
   [vers]=35
   [amass]=20
 )
+
+# Names in the technology list, by their letters and digits: [chartjs]="Chart.js"
+declare -A LISTED_NAMES=()
+# NVD's vendor and product for a technology: [Grafana]="grafana|grafana"
+declare -A PRODUCT_NAMES=()
 
 # Plugin registry — append a function name to add a tool.
 PASSIVE_STAGES=()
@@ -906,7 +917,8 @@ fetch_page() {
   host="$(url_host "$url")"
   body="$(mktemp "$VERS_TMPDIR/page.XXXXXX")" || return 0
   for hop in 1 2 3 4 5; do
-    next="$(run_timed curl -sS -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+    # -k: a website with an expired certificate can still be examined. Nothing secret is sent.
+    next="$(run_timed curl -sSk -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
       -o "$body" -w '%{redirect_url}' "$url" 2>/dev/null)" || break
     if [[ -z "$next" ]]; then
       printf '%s' "$url" > "$VERS_TMPDIR/page.url"
@@ -921,6 +933,9 @@ fetch_page() {
   done
   rm -f "$body"
 }
+
+# A URL without its query, default port and last slash, to compare two of them.
+plain_url() { sed -E 's/[?#].*$//; s#^(http://[^/]+):80(/|$)#\1\2#; s#^(https://[^/]+):443(/|$)#\1\2#; s#/$##' <<< "$1"; }
 
 # Absolute URL of a link found on the page at BASE, resolved as a browser would.
 resolve_url() {
@@ -992,7 +1007,7 @@ first_live_url() {
 canonical_source() {
   case "${1:-unknown}" in
     amass-ct)            printf 'amass' ;;
-    fingerprints.db|release-files|library-signatures) printf 'fingerprints' ;;
+    fingerprints.db|release-files|library-signatures|version-pages) printf 'fingerprints' ;;
     whatweb-aggressive)  printf 'whatweb' ;;
     fallback-curl|meta-generator|readme.html|rss-generator|asset-ver)
                          printf 'vers' ;;
@@ -1086,6 +1101,7 @@ normalize_tech() {
     *" "com_*|*" "mod_*|*" "plg_*|com_*|mod_*|plg_*) ;;
     *) n="${n//_/ }" ;;
   esac
+  n="${n%%(*}"   # "jetty(9.4.50.v20221201)"
   # Strip common asset suffixes so "jquery.min.js" and "bootstrap.min.css"
   # normalize to their technology names.
   n="${n%.js}"
@@ -1094,6 +1110,15 @@ normalize_tech() {
   case "$n" in
     "apache http server"|"apache httpd"|"httpd"|"apache-httpd") printf 'Apache' ;;
     "nginx") printf 'Nginx' ;;
+    "weblogic"|"bea weblogic server"|"weblogic server") printf 'Oracle WebLogic Server' ;;
+    "webmail") printf 'RoundCube' ;;
+    "node-red") printf 'Node-RED' ;;
+    "nextcloud server") printf 'Nextcloud' ;;
+    "apilayer-caddy") printf 'Caddy' ;;
+    "jquery.datatables"|"datatables.net") printf 'DataTables' ;;
+    "prototypejs") printf 'Prototype' ;;
+    "jquery-validation"|"jquery.validation") printf 'jQuery Validation' ;;
+    "matomo analytics") printf 'Matomo' ;;
     "microsoft-iis"|"microsoft iis"|"microsoft iis httpd"|"iis") printf 'IIS' ;;
     "php") printf 'PHP' ;;
     "asp.net"|"aspnet"|"microsoft asp.net"|"asp net"|"microsoft asp net") printf 'ASP.NET' ;;
@@ -1116,7 +1141,8 @@ normalize_tech() {
     "shadcn/ui") printf 'shadcn/ui' ;;
     "paypal") printf 'PayPal' ;;
     "vue"|"vue.js"|"vuejs") printf 'Vue.js' ;;
-    "angular"|"angularjs"|"angular.js") printf 'Angular' ;;
+    "angular") printf 'Angular' ;;
+    "angularjs"|"angular.js") printf 'AngularJS' ;;
     "wordpress") printf 'WordPress' ;;
     "drupal") printf 'Drupal' ;;
     "joomla"|"joomla!") printf 'Joomla' ;;
@@ -1171,6 +1197,13 @@ normalize_tech() {
     "amazon linux") printf 'Amazon Linux' ;;
     "microsoft windows server"|"windows server") printf 'Windows Server' ;;
     *)
+      # The list's spelling, with or without "js" at the end
+      local key
+      key="$(name_key "$n")"
+      if [[ -n "$key" && -n "${LISTED_NAMES[$key]:-${LISTED_NAMES[${key}js]:-}}" ]]; then
+        printf '%s' "${LISTED_NAMES[$key]:-${LISTED_NAMES[${key}js]}}"
+        return 0
+      fi
       # Title-case remaining tokens
       printf '%s' "$n" | awk '{
         for (i=1;i<=NF;i++) {
@@ -1201,14 +1234,16 @@ is_noise_technology() {
     "www-authenticate"|"alt-svc"|"referrer-policy"|\
     "permissions-policy"|"feature-policy"|"uncommonheaders"|\
     "country"|"ip"|"title"|"html5"|"script"|"metagenerator"|\
-    "passwordfield"|"email"|"frame"|"object"|\
+    "passwordfield"|"email"|"frame"|"object"|"poweredby"|\
+    "prometheus-time-series-collection-and-processing-server"|\
+    "react-is"|"scheduler"|"pwa"|"rss"|"module federation"|\
     "httpserver"|"open graph"|"open-graph-protocol"|"priority hints"|\
     "priority-hints")
       return 0
       ;;
   esac
   case "$n" in
-    x-*|content-*|access-control-*|cross-origin-*|cf-*|x-amz-*)
+    meta-*|x-*|content-*|access-control-*|cross-origin-*|cf-*|x-amz-*)
       return 0
       ;;
   esac
@@ -1366,6 +1401,13 @@ range_major_matches() {
 set_tech_identity() {
   local tech="$1" identity vendor product cpe_type ecosystem package
   identity="$(tech_identity "$tech")"
+  # NVD's own spelling, checked against NVD, comes first.
+  local key
+  key="$(name_key "$tech")"
+  if [[ -n "$key" && -n "${PRODUCT_NAMES[$key]:-}" ]]; then
+    IFS='|' read -r vendor product cpe_type ecosystem package <<< "$identity"
+    identity="${PRODUCT_NAMES[$key]}|a|${ecosystem}|${package}"
+  fi
   IFS='|' read -r vendor product cpe_type ecosystem package <<< "$identity"
   FINDINGS_VENDOR[$tech]="$vendor"
   FINDINGS_PRODUCT[$tech]="$product"
@@ -1751,7 +1793,7 @@ guess_category() {
     MySQL|MariaDB|PostgreSQL|MongoDB|Redis) printf 'Database' ;;
     HAProxy|F5|"AWS ELB") printf 'Load Balancer' ;;
     Schannel|TLS) printf 'TLS' ;;
-    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS"|RequireJS|YUI|MathJax|core-js|Plyr|"React Router"|Lenis|"Framer Motion"|Lucide|shadcn/ui) printf 'JavaScript' ;;
+    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|AngularJS|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS"|RequireJS|YUI|MathJax|core-js|Plyr|"React Router"|Lenis|"Framer Motion"|Lucide|shadcn/ui) printf 'JavaScript' ;;
     Cloudflare|"Cloudflare Bot Management"|Akamai|Fastly|Sucuri|Incapsula|Modsecurity|Netlify|"Amazon CloudFront") printf 'WAF / CDN' ;;
     OpenSSL) printf 'Library' ;;
     Ubuntu|Debian|CentOS|"Amazon Linux"|"Windows Server") printf 'Operating System' ;;
@@ -1834,6 +1876,7 @@ register_default_plugins() {
   PROBING_STAGES=(
     stage_probing_httpx
     stage_probe_testssl
+    stage_probing_browser
     stage_probing_wappy
     stage_probing_whatweb
     stage_probing_retire
@@ -1845,6 +1888,8 @@ register_default_plugins() {
     route_cms_scanners
     stage_deep_fingerprints
     stage_deep_release_files
+    stage_deep_version_pages
+    drop_lookalikes
     stage_deep_nmap
     stage_deep_error_provocation
   )
@@ -2047,7 +2092,8 @@ stage_probing_httpx() {
   : > "$HTTPX_HEADERS"
   local rc=0
   # -silent -td -sc -server plus JSON for structured parse; include response headers for WAF heuristics.
-  run_timed httpx -u "$TARGET_URL" -silent -duc -td -sc -server -title -json \
+  # -nfs: keep the scheme of the target. A server can answer both, and differently.
+  run_timed httpx -u "$TARGET_URL" -nfs -silent -duc -td -sc -server -title -json \
     -include-response-header -timeout "$TIMEOUT_SECS" \
     -o "$HTTPX_JSON" </dev/null >/dev/null 2>"$VERS_TMPDIR/httpx.err" || rc=$?
 
@@ -2219,6 +2265,65 @@ stage_probing_wappy() {
   done < "$WAPPY_JSONL"
 }
 
+# A name's letters and digits, to compare spellings: "Chart.js" and "chartjs" are the same.
+name_key() {
+  local key="${1,,}"
+  printf '%s' "${key//[^a-z0-9]/}"
+}
+
+# Load the names that the technology list and NVD use.
+load_technology_names() {
+  local key name vendor product
+  if [[ -f "$BROWSER_FINGERPRINTS" ]]; then
+    while IFS=$'\t' read -r key name; do
+      [[ -n "$name" ]] && LISTED_NAMES[$key]="$name"
+    done < <(jq -r '.apps | keys | map([(ascii_downcase | gsub("[^a-z0-9]"; "")), .])
+      | group_by(.[0])[] | select(length == 1 and .[0][0] != "") | .[0] | @tsv' "$BROWSER_FINGERPRINTS" 2>/dev/null || true)
+  fi
+  if [[ -f "$PRODUCT_NAMES_DB" ]]; then
+    while IFS=$'\t' read -r name vendor product; do
+      [[ -z "$name" || "$name" == \#* ]] || PRODUCT_NAMES[$(name_key "$name")]="$vendor|$product"
+    done < <(read_table "$PRODUCT_NAMES_DB")
+  fi
+}
+
+# Open the page in a headless browser. It runs the page's scripts as for a visitor, so it sees
+# what no download of the page alone shows: libraries inside bundles, their version variables,
+# pages behind a script or meta redirect, and scripts that other scripts load.
+stage_probing_browser() {
+  log_stage "Stage  ·  page in a headless browser"
+  if ! have_cmd node || [[ ! -f "$SCRIPT_DIR/browser-detect.js" || ! -f "$BROWSER_FINGERPRINTS" ]]; then
+    log_warn "Browser stage skipped (optional): needs node, playwright-core, a Chromium and fingerprints_data.json"
+    return 0
+  fi
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+  local url out="$ARTIFACTS_DIR/browser.json" final name version category type location value inferred file source
+  while IFS= read -r url; do
+    [[ -n "$url" ]] || continue
+    stage_delay
+    if ! VERS_USER_AGENT="$RANDOM_UA" timeout -k 5 "$BROWSER_TIMEOUT_SECS" node "$SCRIPT_DIR/browser-detect.js" \
+        "$url" "$BROWSER_FINGERPRINTS" "$JS_DIR" > "$out" 2> "$VERS_TMPDIR/browser.err" </dev/null; then
+      log_warn "The browser could not read $url: $(head -n 1 "$VERS_TMPDIR/browser.err" | cut -c1-200)"
+      continue
+    fi
+    final="$(jq -r '.url' "$out")"
+    while IFS=$'\x1f' read -r name version category type location value inferred; do
+      [[ -n "$name" ]] || continue
+      [[ "$category" != "Technology" ]] || category="$(guess_category "$name")"
+      record_finding "$category" "$name" "$version" "browser" "probing" \
+        "$([[ "$inferred" == true ]] && printf 'Inferred')" "$type" "$location" "$value" "$final"
+    done < <(jq -r '.technologies[] | [.name, .version, .category, .type, .location, .value, (.inferred | tostring)]
+      | map(gsub("[\u0000-\u001f]"; " ")) | join("\u001f")' "$out")
+    while IFS=$'\t' read -r file source; do
+      printf '%s\t%s\n' "$file" "$source" >> "$RETIRE_MAP_FILE"
+    done < <(jq -r '.scripts[] | [.file, .url] | @tsv' "$out")
+    # A page behind a script or meta redirect is one that the other tools do not find.
+    fetch_page "$url" >/dev/null
+    final="${final%%[#?]*}"; source="$(cat "$VERS_TMPDIR/page.url" 2>/dev/null || printf '%s' "$url")"
+    [[ "$(plain_url "$final")" == "$(plain_url "$source")" ]] || append_live_url "$final"
+  done < <(head -n 3 "$LIVE_URLS_FILE")
+}
+
 stage_probing_whatweb() {
   log_stage "Stage 5  ·  WhatWeb (standard, non-aggressive)"
   if ! have_cmd whatweb; then
@@ -2226,6 +2331,15 @@ stage_probing_whatweb() {
     return 0
   fi
   _whatweb_run 1 "whatweb" "probing"
+}
+
+# True when the technology list knows the name, or when there is no list to ask.
+is_listed() {
+  (( ${#LISTED_NAMES[@]} )) || return 0
+  local name key
+  name="$(normalize_tech "$1")"
+  key="$(name_key "$name")"
+  [[ -n "${LISTED_NAMES[$key]:-}" || "$(guess_category "$name")" != "Technology" || "$(tech_identity "$name")" != "||a||" ]]
 }
 
 _whatweb_run() {
@@ -2271,6 +2385,11 @@ _whatweb_run() {
       if version_found "$name" && [[ -z "$ver" ]]; then
         continue
       fi
+      # Many WhatWeb plugins describe a page, not a technology. Without a version, only
+      # names that are technologies elsewhere count.
+      is_listed "$name" || [[ -n "$ver" ]] || continue
+      # It reads Matomo's change log, which does not name every release.
+      [[ "${name,,}" == matomo ]] && ver=""
       record_finding "$(guess_category "$name")" "$name" "$ver" "$source" "$stage" "" \
         "plugin" "$name" "${extra:-$ver}" "$url"
     done <<< "$rows"
@@ -2335,7 +2454,7 @@ stage_probing_retire() {
     done <<< "$scripts"
   done < "$LIVE_URLS_FILE"
 
-  if [[ ! -s "$RETIRE_SCRIPTS_FILE" ]]; then
+  if [[ ! -s "$RETIRE_SCRIPTS_FILE" && ! -s "$RETIRE_MAP_FILE" ]]; then
     log_verbose "No JavaScript files discovered for Retire.js"
     return 0
   fi
@@ -2345,6 +2464,7 @@ stage_probing_retire() {
   local i=0 jsfile jsurl
   while IFS= read -r jsurl || [[ -n "$jsurl" ]]; do
     [[ -z "$jsurl" ]] && continue
+    awk -F'\t' -v u="$jsurl" '$2 == u { found = 1 } END { exit !found }' "$RETIRE_MAP_FILE" && continue
     ((i++)) || true
     jsfile="$JS_DIR/lib_${i}.js"
     stage_delay
@@ -3387,6 +3507,46 @@ narrow_releases() {
       if (files) print (first == last ? first : first " - " last) }'
 }
 
+# Read the version from a page that a detected product shows to every visitor, such as
+# Gitea's /api/v1/version. Nothing is asked for a product that was not seen.
+stage_deep_version_pages() {
+  log_stage "Stage  ·  public version pages of detected products"
+  [[ -f "$VERSION_PAGES_DB" ]] || { log_warn "version-pages.tsv not found — skipping"; return 0; }
+  local tech path regex hit version body="$VERS_TMPDIR/version.body"
+  while IFS=$'\t' read -r tech path regex; do
+    [[ -n "$tech" && "$tech" != \#* ]] || continue
+    tech="$(normalize_tech "$tech")"
+    [[ -n "${FINDINGS_VERSION[$tech]:-}" ]] || continue
+    version_found "$tech" && continue
+    stage_delay
+    fetch_page "${TARGET_URL%/}${path}" | tr '\r\n' '  ' > "$body"
+    hit="$(grep -aoiE -m 1 -- "$regex" "$body" | head -n 1 || true)"
+    version="$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1 || true)"
+    [[ -n "$version" ]] || continue
+    record_finding "$(guess_category "$tech")" "$tech" "$version" "version-pages" "deep" "" \
+      "version_page" "$path" "$hit" "${TARGET_URL%/}${path}"
+  done < <(read_table "$VERSION_PAGES_DB")
+}
+
+forget_finding() {
+  local array
+  for array in $(compgen -A variable FINDINGS_); do
+    [[ "$(declare -p "$array" 2>/dev/null)" == "declare -A"* ]] && unset "${array}[$1]"
+  done
+}
+
+# A product that grew out of another one still answers like it. Keep only the one that is
+# really there: Nextcloud's /status.php also looks like ownCloud's.
+drop_lookalikes() {
+  local pair real lookalike
+  for pair in "Nextcloud|ownCloud" "Redmine|Chiliproject"; do
+    real="${pair%|*}"; lookalike="$(normalize_tech "${pair#*|}")"
+    [[ -n "${FINDINGS_VERSION[$real]:-}" && -n "${FINDINGS_VERSION[$lookalike]:-}" ]] || continue
+    log_verbose "Dropped $lookalike: the website runs $real"
+    forget_finding "$lookalike"
+  done
+}
+
 # Compare public files of a detected product with the copies in each of its releases.
 stage_deep_release_files() {
   log_stage "Stage  ·  public files compared with known releases"
@@ -3783,6 +3943,7 @@ main() {
   check_dependencies
   setup_workspace
   register_default_plugins
+  load_technology_names
 
   log_info "Pipeline start (timeout=${TIMEOUT_SECS}s delay=${DELAY_SECS}s)"
 

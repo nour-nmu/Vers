@@ -671,6 +671,56 @@ assert_eq "/a.js /b.js /c.js" "$(page_scripts '<link rel="icon" href="/i.png"><s
 assert_eq "none" "$(library_version css 'Works with Bootstrap v5.3.3' Bootstrap)" "a mention is not a signature"
 
 # ---------------------------------------------------------------------------
+# Names from the technology list and NVD, browser stage, version pages
+# ---------------------------------------------------------------------------
+banner "technology names, browser and version pages"
+setup_env
+BROWSER_FINGERPRINTS="$TEST_TMP/list.json"
+printf '{"apps":{"Chart.js":{},"Gitea":{},"Nextcloud":{},"ownCloud":{},"A-B":{},"AB":{}}}' > "$BROWSER_FINGERPRINTS"
+PRODUCT_NAMES_DB="$TEST_TMP/names.tsv"
+printf '# comment\r\nGitea\tgitea\tgitea\r\nChart.js\tchartjs\tchart.js\r\n' > "$PRODUCT_NAMES_DB"
+load_technology_names
+assert_eq "Chart.js Chart.js Gitea" "$(normalize_tech chart) $(normalize_tech Chart.JS) $(normalize_tech GITEA)" "one spelling for each technology"
+assert_eq "Jetty" "$(normalize_tech 'jetty(9.4.50.v20221201)')" "a name without the version in brackets"
+assert_eq "yes no" "$(is_listed Gitea && printf yes) $(is_listed Meta-Author || printf no)" "page details are not technologies"
+assert_eq "http://h/a http://h https://h/x" "$(plain_url 'http://h:80/a/?b#c') $(plain_url http://h:80) $(plain_url https://h:443/x)" "same page, different spelling"
+record_finding "Technology" "chart" "3.5.0" "browser" "probing" >/dev/null 2>&1
+assert_eq "cpe:2.3:a:chartjs:chart.js:3.5.0:*:*:*:*:*:*:*" "${FINDINGS_CPE23[Chart.js]:-}" "NVD's name from product-names.tsv, also with Windows line endings"
+
+VERSION_PAGES_DB="$TEST_TMP/pages.tsv"
+printf 'Gitea\t/api/v1/version\t"version":"[0-9]+(\\.[0-9]+)+\r\nChart.js\t/never\tx\n' > "$VERSION_PAGES_DB"
+asked="$TEST_TMP/asked"; : > "$asked"
+(
+  fetch_page() { printf '%s\n' "$1" >> "$asked"; printf '{"version":"1.20.0"}'; }
+  stage_deep_version_pages >/dev/null 2>&1
+  record_finding "Technology" "Gitea" "" "browser" "probing" >/dev/null 2>&1
+  stage_deep_version_pages >/dev/null 2>&1
+  printf '%s' "${FINDINGS_VERSION[Gitea]:-}" > "$TEST_TMP/version"
+)
+assert_eq "1.20.0" "$(cat "$TEST_TMP/version")" "version from a public page"
+assert_eq "1" "$(wc -l < "$asked" | tr -d ' ')" "a page is asked for only when its product was seen without a version"
+
+record_finding "Technology" "Nextcloud" "27.0.0" "nuclei" "deep" >/dev/null 2>&1
+record_finding "Technology" "ownCloud" "27.0.0" "nuclei" "deep" >/dev/null 2>&1
+drop_lookalikes
+assert_eq "27.0.0 gone" "${FINDINGS_VERSION[Nextcloud]:-} ${FINDINGS_VERSION[ownCloud]:-gone}" "Nextcloud is not also ownCloud"
+
+(
+  node() { printf '{"url":"%s","technologies":[{"name":"Gitea","version":"","category":"Technology","type":"cookie","location":"i_like_gitea","value":"i_like_gitea","inferred":false}],"scripts":[{"file":"page_1.js","url":"http://h/a.js"}]}' "$TARGET_URL"; }
+  timeout() { while [[ "$1" != node ]]; do shift; done; "$@"; }
+  reset_findings
+  stage_probing_browser >/dev/null 2>&1
+  printf '%s %s' "${FINDINGS_SOURCES[Gitea]:-}" "$(cat "$RETIRE_MAP_FILE")" > "$TEST_TMP/browser"
+)
+assert_eq "browser page_1.js	http://h/a.js" "$(cat "$TEST_TMP/browser")" "browser results and scripts are used"
+LISTED_NAMES=(); PRODUCT_NAMES=()
+
+if command -v node >/dev/null; then
+  node --test "$SCRIPT_DIR/tests/browser-detect.test.js" >/dev/null 2>&1
+  assert_eq "0" "$?" "fingerprint comparison (node --test tests/browser-detect.test.js)"
+fi
+
+# ---------------------------------------------------------------------------
 # Versions from public files (release-files.tsv)
 # ---------------------------------------------------------------------------
 banner "release files"

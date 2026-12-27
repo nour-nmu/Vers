@@ -1,0 +1,30 @@
+# Public pages where a product tells every visitor its version.
+# technology as Vers names it, path, extended regular expression (upper and lower case are the
+# same, line breaks count as spaces). The version is the last number with dots in the matched
+# text. A page is read only when the product was already detected and its version is unknown.
+WordPress	/wp-login.php	/wp-(admin|includes)/css/[^"' ]*\?ver=[0-9]+(\.[0-9]+)+
+WordPress	/feed/	<generator>https?://wordpress\.org/\?v=[0-9]+(\.[0-9]+)+
+WordPress	/wp-admin/install.php	/wp-(admin|includes)/css/[^"' ]*\?ver=[0-9]+(\.[0-9]+)+
+Joomla	/administrator/manifests/files/joomla.xml	<version>[0-9]+(\.[0-9]+)+
+Nextcloud	/status.php	"versionstring":"[0-9]+(\.[0-9]+)+
+ownCloud	/status.php	"versionstring":"[0-9]+(\.[0-9]+)+
+MediaWiki	/api.php?action=query&meta=siteinfo&format=json	"generator":"MediaWiki [0-9]+(\.[0-9]+)+
+MediaWiki	/index.php/Special:Version	MediaWiki</a> *</td> *<td[^>]*>[0-9]+(\.[0-9]+)+
+MediaWiki	/	<title>MediaWiki [0-9]+(\.[0-9]+)+
+phpMyAdmin	/README	Version [0-9]+(\.[0-9]+)+
+phpMyAdmin	/index.php	\.(js|css)\?v=[0-9]+(\.[0-9]+)+
+Gitea	/api/v1/version	\{"version":"[0-9]+(\.[0-9]+)+
+Forgejo	/api/forgejo/v1/version	\{"version":"[0-9]+(\.[0-9]+)+
+Grafana	/api/health	"version": *"[0-9]+(\.[0-9]+)+
+Grafana	/login	"buildInfo":\{[^}]*"version":"[0-9]+(\.[0-9]+)+
+Prometheus	/api/v1/status/buildinfo	"version":"[0-9]+(\.[0-9]+)+
+HAProxy	/	HAProxy version [0-9]+(\.[0-9]+)+
+Kibana	/api/status	"number":"[0-9]+(\.[0-9]+)+
+Elasticsearch	/	"number" *: *"[0-9]+(\.[0-9]+)+
+SonarQube	/api/server/version	^ *[0-9]+(\.[0-9]+)+
+Atlassian Jira	/rest/api/2/serverInfo	"version":"[0-9]+(\.[0-9]+)+
+Oracle WebLogic Server	/console/login/LoginForm.jsp	WebLogic Server Version: [0-9]+(\.[0-9]+)+
+Solr	/solr/admin/info/system?wt=json	"solr-spec-version":"[0-9]+(\.[0-9]+)+
+Traefik	/api/version	"Version":"[0-9]+(\.[0-9]+)+
+Node-RED	/settings	"httpNodeRoot":"[^"]*","version":"[0-9]+(\.[0-9]+)+
+Verdaccio	/	"version":"[0-9]+(\.[0-9]+)+

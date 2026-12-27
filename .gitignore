@@ -119,3 +119,5 @@ $RECYCLE.BIN/
 !fingerprints.db
 !docs/**
 !tests/**
+fingerprints_data.json
+node_modules/

@@ -104,6 +104,10 @@ Vers runs three phases and a version-resolution loop.
 ### Phase B — Probing
 
 - `httpx` establishes live URLs and baseline headers.
+- A headless browser opens the page as a visitor would (`browser-detect.js`) and compares its
+  headers, cookies, scripts, script variables and elements with Wappalyzer's public list of
+  about 7,800 technologies. This finds libraries inside bundles and pages behind a script
+  redirect. It stays on the target's host, sends only GET and HEAD requests, and clicks nothing.
 - `Wappy` performs technology/version detection.
 - `WhatWeb` collects plugins and banners.
 - `Retire.js` scans downloaded JavaScript libraries.
@@ -117,6 +121,8 @@ Vers runs three phases and a version-resolution loop.
 - CMS router: `WPScan`, `Droopescan`, `CMSmap`, `JoomScan`.
 - Static asset fingerprints from `fingerprints.db`.
 - Public files compared with known releases from `release-files.tsv`, for a detected product without a version (Moodle 3.5 and later). A build made between two releases can have the same public files as the next release, so the confidence is never above medium.
+- Public version pages of a detected product without a version, from `version-pages.tsv`, such
+  as Gitea's `/api/v1/version`. No page is asked for a product that was not detected.
 - `nmap -sV` last, after WAF detection and confirmation.
 - Custom error-provocation fallback in `deep` mode only.
 
@@ -164,6 +170,9 @@ that are not installed are skipped with a warning.
 | `nc` | Deep fallback | Error-provocation fallback in `deep` mode. |
 | `fingerprints.db` | Deep | Local static-asset hash matches (optional database). |
 | `library-signatures.tsv` | Probing | Text in pages, scripts and styles that carries a library's version. |
+| `browser-detect.js` | Probing | Technologies in the page as a browser shows it. Optional: needs `node`, `playwright-core` (in `NODE_PATH`), a Chromium (`VERS_BROWSER`) and `fingerprints_data.json` from [wappalyzergo](https://github.com/projectdiscovery/wappalyzergo) (MIT). |
+| `version-pages.tsv` | Deep | Pages where a product shows its version to every visitor. |
+| `product-names.tsv` | All | NVD's vendor and product for a technology, each checked against NVD. |
 | `release-files.tsv` | Deep | Which release has which copy of a public file. Rebuild it with `tools/build-release-files.py`. |
 
 ### Source trust ranks
@@ -231,6 +240,9 @@ therefore not visible in the version.
 | `WPSCAN_API_TOKEN` | Optional. WPScan fingerprints core, theme and plugin versions without it; a token only adds WPScan's own vulnerability data. Vers never enumerates WordPress users. |
 | `FINGERPRINTS_DB` | Override the path to `fingerprints.db`. |
 | `LIBRARY_SIGNATURES_DB` | Override the path to `library-signatures.tsv`. |
+| `BROWSER_FINGERPRINTS` | Override the path to `fingerprints_data.json`. |
+| `VERS_BROWSER` | The Chromium program that `browser-detect.js` starts. |
+| `VERSION_PAGES_DB`, `PRODUCT_NAMES_DB` | Override the paths to `version-pages.tsv` and `product-names.tsv`. |
 | `RELEASE_FILES_DB` | Override the path to `release-files.tsv`. |
 | `NO_COLOR` | Disable ANSI colors. |
 
