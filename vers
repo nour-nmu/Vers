@@ -2326,7 +2326,12 @@ load_technology_names() {
   fi
   if [[ -f "$PRODUCT_NAMES_DB" ]]; then
     while IFS=$'\t' read -r name vendor product; do
-      [[ -z "$name" || "$name" == \#* ]] || PRODUCT_NAMES[$(name_key "$name")]="$vendor|$product"
+      [[ -n "$name" && "$name" != \#* ]] || continue
+      key="$(name_key "$name")"
+      PRODUCT_NAMES[$key]="$vendor|$product"
+      # The spelling of a product that the technology list does not have. Without that list,
+      # is_listed() must not take these names for all there are.
+      (( ! ${#LISTED_NAMES[@]} )) || LISTED_NAMES[$key]="${LISTED_NAMES[$key]:-$name}"
     done < <(read_table "$PRODUCT_NAMES_DB")
   fi
 }

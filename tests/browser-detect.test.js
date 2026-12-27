@@ -2,7 +2,9 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { detect, namedScripts, parsePattern, readVersion } = require("../browser-detect.js");
+const fs = require("node:fs");
+const path = require("node:path");
+const { detect, namedScripts, parsePattern, readTitles, readVersion, titleOwner } = require("../browser-detect.js");
 
 const APPS = {
   "Shop CMS": {
@@ -102,4 +104,40 @@ test("a part of another name is not a technology", () => {
   assert.deepEqual(found(script("var nextUi = 1")), {});
   assert.deepEqual(found(script('theme("nextui")')), { "Next UI": "" });
   assert.deepEqual(found(script("/*! Snap.js v2.0.0 */")), { "Snap.js": "2.0.0" }, "not the server Snap");
+});
+
+test("a product is known by the title of its start page", () => {
+  const titles = readTitles("# title, technology\r\nnagios\tNagios\r\napache tomcat\tTomcat\r\nspark master at\tSpark\r\n");
+  assert.equal(titles.size, 3, "Windows line endings and comments");
+  for (const [title, name] of [
+    ["Nagios", "Nagios"],
+    ["Nagios - Login", "Nagios"],
+    ["Apache  Tomcat/9.0.50", "Tomcat"],
+    ["Spark Master at spark://10.0.0.1:7077", "Spark"],
+    ["How we use Nagios", undefined],
+    ["Nagios alternatives", undefined],
+    ["Apache Tomcat training courses", undefined],
+    ["Login", undefined],
+    ["", undefined],
+  ]) assert.equal(titleOwner(titles, title), name, title);
+  const [hit] = detect(APPS, page({ title: "Nagios" }), titles);
+  assert.deepEqual([hit.name, hit.type, hit.version], ["Nagios", "title", ""]);
+});
+
+test("the listed titles do not name a product for a title that says nothing", () => {
+  const titles = readTitles(fs.readFileSync(path.join(__dirname, "../page-titles.tsv"), "utf8"));
+  assert.ok(titles.size > 250);
+  for (const title of ["Login", "Sign in", "Dashboard", "Home", "Admin Console", "Welcome", "Student Portal", "Web Login"]) {
+    assert.equal(titleOwner(titles, title), undefined, title);
+  }
+  assert.equal(titleOwner(titles, "Oracle PeopleSoft Sign-in"), "Oracle PeopleSoft");
+});
+
+test("PeopleSoft is known without its title", () => {
+  const { apps } = JSON.parse(fs.readFileSync(path.join(__dirname, "../own-fingerprints.json"), "utf8"));
+  const names = (parts) => detect(apps, page(parts)).map((t) => t.name);
+  assert.deepEqual(names({ cookies: [["web1-8000-PORTAL-PSJSESSIONID", "secret"]] }), ["Oracle PeopleSoft"]);
+  assert.deepEqual(names({ headers: { respondingwithsignonpage: "true" } }), ["Oracle PeopleSoft"]);
+  assert.deepEqual(names({ html: '<script src="/cs/ps/cache/PT_ISCROLLSAVE_MIN_1.js">' }), ["Oracle PeopleSoft"]);
+  assert.deepEqual(names({ cookies: [["JSESSIONID", "x"]], html: '<a href="/cs/news">' }), []);
 });

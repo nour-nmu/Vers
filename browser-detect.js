@@ -4,6 +4,9 @@
 //
 //   node browser-detect.js <url> <fingerprints.json> <scripts folder>
 //
+// Two files beside this one add what that list does not know: own-fingerprints.json has the same
+// format, and page-titles.tsv has the titles by which products name themselves.
+//
 // Prints one JSON object: { url, technologies: [{ name, version, category, type, location,
 // value, inferred }], scripts: [{ file, url }] }. The scripts that the page loaded are saved in
 // the folder, so that other stages can read them without downloading them again.
@@ -17,6 +20,8 @@ const path = require("path");
 const vm = require("vm");
 
 const LOAD_MS = Number(process.env.VERS_BROWSER_LOAD_MS) || 20000;
+const REDIRECTS = 5; // that a page starts itself, one after another
+const REDIRECT_MS = 10000; // the longest delay of such a redirect
 const QUIET_MS = 5000; // at most this long for scripts that load more scripts
 const MAX_SCRIPTS = 80;
 const MAX_PARTS = 40; // scripts of other pages of the website, which this page only names
@@ -83,7 +88,7 @@ function firstMatch(regex, texts) {
 }
 
 /** Everything that the fingerprints of `apps` find in `page`. */
-function detect(apps, page) {
+function detect(apps, page, titles = new Map()) {
   const found = new Map();
   const add = (name, hit) => {
     const old = found.get(name);
@@ -122,10 +127,14 @@ function detect(apps, page) {
       else test(name, p, value, "header", key);
     }
     for (const [key, p] of Object.entries(app.cookies ?? {})) {
+      const wanted = key.trim().toLowerCase();
       for (const [cookie, value] of page.cookies) {
-        const same = key.endsWith("*")
-          ? cookie.toLowerCase().startsWith(key.slice(0, -1).toLowerCase())
-          : cookie.toLowerCase() === key.trim().toLowerCase();
+        const seen = cookie.toLowerCase();
+        const same = wanted.endsWith("*")
+          ? seen.startsWith(wanted.slice(0, -1))
+          : wanted.startsWith("*")
+            ? seen.endsWith(wanted.slice(1))
+            : seen === wanted;
         if (same) test(name, p, value, "cookie", cookie);
       }
     }
@@ -150,6 +159,8 @@ function detect(apps, page) {
       if (value !== undefined) test(name, p, value, "js", key);
     }
   }
+  const titled = titleOwner(titles, page.title ?? "");
+  if (titled) add(titled, { version: "", confidence: 100, type: "title", location: "title", value: page.title });
   for (const hit of page.dom) test(hit.name, hit.pattern, hit.value, "dom", hit.selector);
 
   const listedName = nameFinder(apps);
@@ -190,6 +201,35 @@ function detect(apps, page) {
     inferred: false,
     ...hit,
   }));
+}
+
+// What a sign-in page adds to the name of the product.
+const PAGE_WORDS = /\b(log ?in|log ?on|sign ?in|admin(istration)?|console|dashboard|home|welcome( to)?|web)\b/g;
+
+/**
+ * The product whose title is `title`, or undefined. A title of one word must be the whole title,
+ * apart from words such as "Login", because an article can also be about Nagios. A longer one may
+ * be followed by a sign or a number: "Apache Tomcat/9.0.50".
+ */
+function titleOwner(titles, title) {
+  const plain = (text) => text.toLowerCase().replace(/\s+/g, " ").trim();
+  const bare = (text) => plain(text.replace(PAGE_WORDS, " ").replace(/^[\s|:–—-]+|[\s|:–—-]+$/g, ""));
+  const text = plain(title);
+  if (!text) return undefined;
+  for (const [listed, name] of titles) {
+    if (text === listed || (bare(listed) && bare(text) === bare(listed))) return name;
+    if (listed.includes(" ") && text.startsWith(listed)) {
+      const next = text.slice(listed.length);
+      if (/ at$/.test(listed) || /^\s*[^\sa-z]/.test(next)) return name;
+    }
+  }
+  return undefined;
+}
+
+/** page-titles.tsv as a map from title to technology. */
+function readTitles(text) {
+  const lines = text.split(/\r?\n/).filter((line) => line && !line.startsWith("#"));
+  return new Map(lines.map((line) => line.split("\t")));
 }
 
 /**
@@ -332,10 +372,40 @@ function readDom(rules) {
   return hits;
 }
 
+/** In the page: how long until it opens another page itself, in ms, or null if it does not. */
+function readRedirect() {
+  const refresh = [...document.querySelectorAll("meta[http-equiv]")]
+    .filter((m) => m.httpEquiv.toLowerCase() === "refresh")
+    .map((m) => /^\s*([\d.]*)\s*[;,]\s*(?:url\s*=)?\s*\S/i.exec(m.content));
+  if (refresh[0]) return Number(refresh[0][1]) * 1000;
+  // An empty page with a script is mostly one that sends the visitor on.
+  const empty = !document.body?.innerText.trim() && !document.querySelector("form, img, canvas, iframe");
+  return empty && document.scripts.length ? 0 : null;
+}
+
+/** Wait until the page is shown that a visitor ends on. */
+async function settle(tab) {
+  for (let i = 0; i <= REDIRECTS; i++) {
+    await tab.waitForLoadState("networkidle", { timeout: QUIET_MS }).catch(() => {});
+    await tab.waitForLoadState("domcontentloaded", { timeout: QUIET_MS }).catch(() => {});
+    const delay = await tab.evaluate(readRedirect).catch(() => 0); // it is leaving just now
+    if (delay === null || delay > REDIRECT_MS) return;
+    const left = await tab
+      .waitForEvent("framenavigated", {
+        predicate: (frame) => frame === tab.mainFrame(),
+        timeout: delay + 3000,
+      })
+      .catch(() => null);
+    if (!left) return;
+  }
+}
+
 async function main([url, fingerprintsFile, scriptsFolder]) {
   const { chromium } = require("playwright-core");
   const { apps } = JSON.parse(fs.readFileSync(fingerprintsFile, "utf8"));
   for (const name of SKIPPED) delete apps[name];
+  Object.assign(apps, JSON.parse(fs.readFileSync(path.join(__dirname, "own-fingerprints.json"), "utf8")).apps);
+  const titles = readTitles(fs.readFileSync(path.join(__dirname, "page-titles.tsv"), "utf8"));
   const host = new URL(url).hostname;
 
   const browser = await chromium.launch({
@@ -384,8 +454,7 @@ async function main([url, fingerprintsFile, scriptsFolder]) {
     await tab.goto(url, { waitUntil: "load", timeout: LOAD_MS }).catch((error) => {
       if (!answer) throw error; // a slow page can still be read
     });
-    await tab.waitForLoadState("networkidle", { timeout: QUIET_MS }).catch(() => {});
-    await tab.waitForLoadState("domcontentloaded", { timeout: QUIET_MS }).catch(() => {});
+    await settle(tab);
     if (!answer || new URL(tab.url()).hostname !== host) throw new Error("no page on this host");
 
     const loaded = (await Promise.all(files.slice(0, 2 * MAX_SCRIPTS))).filter(Boolean);
@@ -420,7 +489,8 @@ async function main([url, fingerprintsFile, scriptsFolder]) {
     }));
     const headers = answer.headers();
     const setCookies = (await Promise.all(cookieHeaders)).flat();
-    const technologies = detect(apps, {
+    const page = {
+      title: await tab.title(),
       headers: {
         ...headers,
         "set-cookie": setCookies
@@ -439,7 +509,8 @@ async function main([url, fingerprintsFile, scriptsFolder]) {
       js: await tab.evaluate(readGlobals, [...new Set(globals)]),
       versions: await tab.evaluate(readVersions),
       dom: await tab.evaluate(readDom, rules),
-    });
+    };
+    const technologies = detect(apps, page, titles);
 
     fs.mkdirSync(scriptsFolder, { recursive: true });
     const saved = scripts.map((script, index) => {
@@ -447,7 +518,7 @@ async function main([url, fingerprintsFile, scriptsFolder]) {
       fs.writeFileSync(path.join(scriptsFolder, file), script.text);
       return { file, url: script.url };
     });
-    process.stdout.write(JSON.stringify({ url: tab.url(), title: await tab.title(), technologies, scripts: saved }) + "\n");
+    process.stdout.write(JSON.stringify({ url: tab.url(), title: page.title, technologies, scripts: saved }) + "\n");
   } finally {
     await browser.close();
   }
@@ -463,4 +534,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { detect, namedScripts, parsePattern, readVersion };
+module.exports = { detect, namedScripts, parsePattern, readTitles, readVersion, titleOwner };

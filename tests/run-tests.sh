@@ -678,9 +678,10 @@ setup_env
 BROWSER_FINGERPRINTS="$TEST_TMP/list.json"
 printf '{"apps":{"Chart.js":{},"Gitea":{},"Nextcloud":{},"ownCloud":{},"A-B":{},"AB":{}}}' > "$BROWSER_FINGERPRINTS"
 PRODUCT_NAMES_DB="$TEST_TMP/names.tsv"
-printf '# comment\r\nGitea\tgitea\tgitea\r\nChart.js\tchartjs\tchart.js\r\n' > "$PRODUCT_NAMES_DB"
+printf '# comment\r\nGitea\tgitea\tgitea\r\nChart.js\tchartjs\tchart.js\r\nOracle PeopleSoft\toracle\tpeopletools\r\n' > "$PRODUCT_NAMES_DB"
 load_technology_names
 assert_eq "Chart.js Chart.js Gitea" "$(normalize_tech chart) $(normalize_tech Chart.JS) $(normalize_tech GITEA)" "one spelling for each technology"
+assert_eq "Oracle PeopleSoft" "$(normalize_tech 'oracle peoplesoft')" "the spelling of a product that only product-names.tsv has"
 assert_eq "Jetty" "$(normalize_tech 'jetty(9.4.50.v20221201)')" "a name without the version in brackets"
 assert_eq "yes no" "$(is_listed Gitea && printf yes) $(is_listed Meta-Author || printf no)" "page details are not technologies"
 assert_eq "http://h/a http://h https://h/x" "$(plain_url 'http://h:80/a/?b#c') $(plain_url http://h:80) $(plain_url https://h:443/x)" "same page, different spelling"

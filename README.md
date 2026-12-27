@@ -107,7 +107,8 @@ Vers runs three phases and a version-resolution loop.
 - A headless browser opens the page as a visitor would (`browser-detect.js`) and compares its
   headers, cookies, scripts, script variables and elements with Wappalyzer's public list of
   about 7,800 technologies. This finds libraries inside bundles and pages behind a script
-  redirect. It stays on the target's host, sends only GET and HEAD requests, and clicks nothing.
+  or a timed redirect. A product is also known by the title of its start page, such as "Oracle
+  PeopleSoft Sign-in" (`page-titles.tsv`), which needs no further request. It stays on the target's host, sends only GET and HEAD requests, and clicks nothing.
 - `Wappy` performs technology/version detection.
 - `WhatWeb` collects plugins and banners.
 - `Retire.js` scans downloaded JavaScript libraries.
@@ -176,6 +177,8 @@ that are not installed are skipped with a warning.
 | `fingerprints.db` | Deep | Local static-asset hash matches (optional database). |
 | `library-signatures.tsv` | Probing | Text in pages, scripts and styles that carries a library's version. |
 | `browser-detect.js` | Probing | Technologies in the page as a browser shows it. Optional: needs `node`, `playwright-core` (in `NODE_PATH`), a Chromium (`VERS_BROWSER`) and `fingerprints_data.json` from [wappalyzergo](https://github.com/projectdiscovery/wappalyzergo) (MIT). |
+| `page-titles.tsv` | Probing | Titles by which about 300 start pages name their product. Made with `tools/build-page-titles.py` from the panel templates of [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) (MIT). |
+| `own-fingerprints.json` | Probing | Technologies missing from Wappalyzer's list, in the same format. |
 | `bundle-detect.js` | Probing | Libraries inside packed scripts, from `library-functions.tsv.gz`. Optional: needs `node`, `acorn` and `acorn-walk` (in `NODE_PATH`). |
 | `version-pages.tsv` | Deep | Pages where a product shows its version to every visitor. |
 | `product-names.tsv` | All | NVD's vendor and product for a technology, each checked against NVD. |
