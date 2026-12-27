@@ -358,6 +358,7 @@ tech_identity() {
     "jQuery UI")        printf 'jqueryui|jquery_ui|a|npm|jquery-ui' ;;
     "jQuery Migrate")   printf 'jquery|jquery_migrate|a|npm|jquery-migrate' ;;
     React)              printf 'facebook|react|a|npm|react' ;;
+    "React Router")     printf 'shopify|react-router|a|npm|react-router' ;;
     "Vue.js")           printf 'vuejs|vue|a|npm|vue' ;;
     Angular)            printf 'google|angular|a|npm|@angular/core' ;;
     Bootstrap)          printf 'getbootstrap|bootstrap|a|npm|bootstrap' ;;
@@ -937,8 +938,9 @@ resolve_url() {
 # Script URLs in a page, one per line. Quotes around src are optional in HTML.
 page_scripts() {
   printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | grep -oiE "<script[^>]*[[:space:]]src *= *(\"[^\"]+|'[^']+|[^\"' >]+)" \
-    | sed -E "s/^.*[[:space:]][sS][rR][cC] *= *[\"']?//; s/^ +//; s/ +$//; s/&amp;/\&/g" || true
+    | grep -oiE "<script[^>]*[[:space:]]src *= *(\"[^\"]+|'[^']+|[^\"' >]+)|<link[^>]*modulepreload[^>]*>" \
+    | sed -E "/^<link/I s/^.*[[:space:]]href *= *(\"[^\"]+|'[^']+|[^\"' >]+).*$/ src=\1/I
+        s/^.*[[:space:]][sS][rR][cC] *= *[\"']?//; s/^ +//; s/ +$//; s/&amp;/\&/g" || true
 }
 
 # Script URLs that inline code names instead of a <script src>, as module loaders such as
@@ -1109,7 +1111,10 @@ normalize_tech() {
     "jquery") printf 'jQuery' ;;
     "jquery ui"|"jquery-ui") printf 'jQuery UI' ;;
     "jquery migrate"|"jquery-migrate") printf 'jQuery Migrate' ;;
-    "react"|"react.js"|"reactjs") printf 'React' ;;
+    "react"|"react.js"|"reactjs"|"react-dom") printf 'React' ;;
+    "react router"|"react-router"|"react-router-dom") printf 'React Router' ;;
+    "shadcn/ui") printf 'shadcn/ui' ;;
+    "paypal") printf 'PayPal' ;;
     "vue"|"vue.js"|"vuejs") printf 'Vue.js' ;;
     "angular"|"angularjs"|"angular.js") printf 'Angular' ;;
     "wordpress") printf 'WordPress' ;;
@@ -1746,13 +1751,14 @@ guess_category() {
     MySQL|MariaDB|PostgreSQL|MongoDB|Redis) printf 'Database' ;;
     HAProxy|F5|"AWS ELB") printf 'Load Balancer' ;;
     Schannel|TLS) printf 'TLS' ;;
-    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS"|RequireJS|YUI|MathJax|core-js|Plyr) printf 'JavaScript' ;;
+    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS"|RequireJS|YUI|MathJax|core-js|Plyr|"React Router"|Lenis|"Framer Motion"|Lucide|shadcn/ui) printf 'JavaScript' ;;
     Cloudflare|"Cloudflare Bot Management"|Akamai|Fastly|Sucuri|Incapsula|Modsecurity|Netlify|"Amazon CloudFront") printf 'WAF / CDN' ;;
     OpenSSL) printf 'Library' ;;
     Ubuntu|Debian|CentOS|"Amazon Linux"|"Windows Server") printf 'Operating System' ;;
     HTTP/2|HTTP/3) printf 'Protocol' ;;
     "Google Analytics"|"Google Tag Manager") printf 'Analytics' ;;
     "Font Awesome") printf 'Font' ;;
+    PayPal|Calendly) printf 'Online Service' ;;
     *) printf 'Technology' ;;
   esac
 }
@@ -2416,14 +2422,35 @@ import_retire_results() {
 # in the last column would silently break every comparison with it.
 read_table() { tr -d '\r' < "$1"; }
 
+# Version in HIT, a piece of FILE that a signature matched: its last number with dots. If it
+# has none and ends in a value (="6", or ="1.3.32" kept in a variable, as minified code does:
+# =hd), that value. A name with several values in the file belongs to different code: no version.
+signature_version() {
+  local hit="$1" file="$2" version name values
+  version="$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1 || true)"
+  if [[ -z "$version" && "$hit" =~ =[\"\']([0-9]+)[\"\']$ ]]; then
+    version="${BASH_REMATCH[1]}"
+  elif [[ -z "$version" && "$hit" =~ =([A-Za-z_$][A-Za-z0-9_$]*)$ ]]; then
+    name="${BASH_REMATCH[1]//\$/\\$}"
+    values="$(grep -aoE -- "(^|[^A-Za-z0-9_$.])${name}=[\"'][^\"']*[\"']" "$file" \
+      | sed -E "s/^.*=[\"']//; s/[\"']$//" | sort -u || true)"
+    [[ "$values" =~ ^[0-9]+(\.[0-9]+)*$ ]] && version="$values"
+  fi
+  printf '%s' "$version"
+}
+
 # Record the libraries whose signature for KIND (page, js or css) is in FILE.
 match_library_signatures() {
-  local kind="$1" file="$2" url="$3" tech where regex hit
+  local kind="$1" file="$2" url="$3" tech where regex hit version found confidence
   while IFS=$'\t' read -r tech where regex; do
     [[ "$where" == "$kind" ]] || continue
     while IFS= read -r hit; do
-      record_finding "JavaScript" "$tech" "$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1)" \
-        "library-signatures" "probing" "" "javascript_library" "$tech" "$hit" "$url" "medium"
+      version="$(signature_version "$hit" "$file")"
+      found="" confidence="medium"
+      # Without a version the text only shows that the library is there.
+      [[ -n "$version" ]] || { found="Inferred"; confidence="none"; }
+      record_finding "$(guess_category "$tech")" "$tech" "$version" \
+        "library-signatures" "probing" "$found" "javascript_library" "$tech" "$hit" "$url" "$confidence"
     done < <(grep -aoE -- "$regex" "$file" | sort -u | head -n 5 || true)
   done < <(read_table "$LIBRARY_SIGNATURES_DB")
 }

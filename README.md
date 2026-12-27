@@ -107,7 +107,7 @@ Vers runs three phases and a version-resolution loop.
 - `Wappy` performs technology/version detection.
 - `WhatWeb` collects plugins and banners.
 - `Retire.js` scans downloaded JavaScript libraries.
-- Library versions in pages, scripts and styles, from `library-signatures.tsv` (RequireJS, YUI, core-js, MathJax, Bootstrap, Font Awesome, Plyr).
+- Library versions in pages, scripts and styles, from `library-signatures.tsv` (RequireJS, YUI, core-js, MathJax, Bootstrap, Font Awesome, Plyr), including libraries that a build tool put together in one script (React, React Router, Lenis, Framer Motion, Lucide, Tailwind CSS, shadcn/ui).
 - `testssl.sh` inspects the TLS terminator and service banners.
 
 ### Phase C — Deep dive

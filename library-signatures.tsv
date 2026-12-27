@@ -1,6 +1,8 @@
-# Text that a library's own files, or the page that loads them, carry with the version.
+# Text that a library's own files, or the page that loads them, carry.
 # technology, where to look (page, js or css), extended regular expression. The version is the
-# last number with dots in the matched text. Retire.js covers jQuery and many others.
+# last number with dots in the matched text, or the value that the text ends with (="6", or =name
+# for a variable set in the same file). A text with neither only shows that the library is there.
+# Retire.js covers jQuery and many others.
 RequireJS	js	@license RequireJS [0-9]+(\.[0-9]+)+
 RequireJS	js	RequireJS [0-9]+(\.[0-9]+)+ Copyright
 core-js	js	\("versions",\[\]\)\.push\(\{version:"[0-9]+(\.[0-9]+)+"
@@ -10,3 +12,16 @@ MathJax	page	/(npm/)?mathjax[@/][0-9]+(\.[0-9]+)+/
 Plyr	page	(cdn\.plyr\.io/|/plyr[@/])[0-9]+(\.[0-9]+)+/
 Bootstrap	css	Bootstrap +v[0-9]+(\.[0-9]+)+ \(https?://getbootstrap\.com
 Font Awesome	css	Font Awesome (Free |Pro )?[0-9]+(\.[0-9]+)+ by @
+# Libraries that build tools such as Vite put together in one script
+React	js	version: ?"[0-9]+(\.[0-9]+)+", ?rendererPackageName: ?"react-dom"
+React Router	js	__reactRouterVersion ?= ?("[0-9]+(\.[0-9]+)*"|[A-Za-z_$][A-Za-z0-9_$]*)
+Lenis	js	window\.lenisVersion ?= ?("[0-9]+(\.[0-9]+)+"|[A-Za-z_$][A-Za-z0-9_$]*)
+Framer Motion	js	"framerAppearId"|window\.MotionIsMounted
+Lucide	js	@license lucide-react v[0-9]+(\.[0-9]+)+|\[lucide\]:
+Tailwind CSS	css	! tailwindcss v[0-9]+(\.[0-9]+)+|--tw-(ring-offset-shadow|border-spacing-x|translate-x):
+shadcn/ui	css	--popover-foreground:
+# Services that the website sends its visitors to
+PayPal	js	https://www\.paypal\.com/(paypalme|donate|sdk/js|cgi-bin/webscr|ncp/payment)|https://(www\.)?paypal\.me/
+PayPal	page	https://www\.paypal\.com/(paypalme|donate|sdk/js|cgi-bin/webscr|ncp/payment)|https://(www\.)?paypal\.me/
+Calendly	js	https://(assets\.)?calendly\.com/
+Calendly	page	https://(assets\.)?calendly\.com/

@@ -658,6 +658,16 @@ assert_eq "5.3.3" "$(library_version css '* Bootstrap  v5.3.3 (https://getbootst
 assert_eq "6.7.2" "$(library_version css '* Font Awesome Free 6.7.2 by @fontawesome' 'Font Awesome')" "Font Awesome"
 sed 's/$/\r/' "$LIBRARY_SIGNATURES_DB" > "$TEST_TMP/crlf.tsv"
 assert_eq "2.3.7" "$(LIBRARY_SIGNATURES_DB="$TEST_TMP/crlf.tsv"; library_version js '@license RequireJS 2.3.7 Copyright' RequireJS)" "signatures with Windows line endings"
+assert_eq "18.3.1" "$(library_version js 'bundleType:0,version:"18.3.1",rendererPackageName:"react-dom"},r0={version:fr.version,rendererPackageName:fr.x' React)" "React in a bundle"
+assert_eq "7.18.8" "$(library_version js 'try{window.__reactRouterVersion="7.18.8"}catch{}' 'React Router')" "React Router 7"
+assert_eq "6 Major" "$(library_version js 'x],ew="6";try{window.__reactRouterVersion=ew}catch{}' 'React Router') $(library_version js 'x],ew="6";try{window.__reactRouterVersion=ew}catch{}' 'React Router' >/dev/null; printf '%s' "${FINDINGS_CONFIDENCE[React Router]:-}")" "React Router 6 gives only its major version"
+assert_eq "1.3.26" "$(library_version js 'var h$="1.3.26";a.h$="2.0.0";function w(){window.lenisVersion=h$,1}' Lenis)" "version kept in a minified variable"
+assert_eq "Unknown" "$(library_version js 'var h="1.3.26";function a(){let h="9.9.9"}window.lenisVersion=h,1' Lenis)" "a variable with two values gives no version"
+assert_eq "4.3.5" "$(library_version css '/*! tailwindcss v4.3.5 | MIT License */ *{--tw-translate-x:0}' 'Tailwind CSS')" "Tailwind CSS banner"
+assert_eq "Unknown" "$(library_version css '*{--tw-ring-offset-shadow:0 0 #0000}' 'Tailwind CSS')" "Tailwind CSS without a banner"
+assert_eq "Unknown" "$(library_version css ':root{--popover-foreground:0 0% 0%}' shadcn/ui)" "shadcn/ui"
+assert_eq "none" "$(library_version js '"Built with framer motion, Lucide, Lenis and React Router 6.1.0; pay with paypal.com"' 'React Router')" "a mention of a bundled library is not a signature"
+assert_eq "/a.js /b.js /c.js" "$(page_scripts '<link rel="icon" href="/i.png"><script src="/a.js"></script><link rel="modulepreload" crossorigin href="/b.js"><link href=/c.js rel=modulepreload>' | paste -sd' ' -)" "scripts that a page preloads"
 assert_eq "none" "$(library_version css 'Works with Bootstrap v5.3.3' Bootstrap)" "a mention is not a signature"
 
 # ---------------------------------------------------------------------------
