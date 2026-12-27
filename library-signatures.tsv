@@ -1,0 +1,37 @@
+# Text that a library's own files, or the page that loads them, carry.
+# technology, where to look (page, js or css), extended regular expression. The version is the
+# last number with dots in the matched text, or the value that the text ends with (="6", or =name
+# for a variable set in the same file). A text with neither only shows that the library is there.
+# Retire.js covers jQuery and many others.
+RequireJS	js	@license RequireJS [0-9]+(\.[0-9]+)+
+RequireJS	js	RequireJS [0-9]+(\.[0-9]+)+ Copyright
+core-js	js	\("versions",\[\]\)\.push\(\{version:"[0-9]+(\.[0-9]+)+"
+core-js	js	\.push\(\{ ?version: ?["'][0-9]+(\.[0-9]+)+["'], ?mode:
+YUI	page	(/yuilib/|[?&]rollup/|yahooapis\.com/)[0-9]+(\.[0-9]+)+/
+MathJax	page	/(npm/)?mathjax[@/][0-9]+(\.[0-9]+)+/
+Plyr	page	(cdn\.plyr\.io/|/plyr[@/])[0-9]+(\.[0-9]+)+/
+Bootstrap	css	Bootstrap +v[0-9]+(\.[0-9]+)+ \(https?://getbootstrap\.com
+Font Awesome	css	Font Awesome (Free |Pro )?[0-9]+(\.[0-9]+)+ by @
+# Products that name themselves on their pages
+HAProxy	page	>HAProxy version [0-9]+(\.[0-9]+)+
+Gitea	page	assetVersionEncoded: encodeURIComponent\('[0-9]+(\.[0-9]+)+
+WordPress	page	/wp-(admin|includes)/css/[^"' ]*\?ver=[0-9]+(\.[0-9]+)+
+MediaWiki	page	<title>MediaWiki [0-9]+(\.[0-9]+)+
+Solr	page	<title>Solr Admin
+Traefik	page	<title>Traefik
+Verdaccio	page	__VERDACCIO_BASENAME_UI_OPTIONS=\{[^}]*"version":"[0-9]+(\.[0-9]+)+
+Verdaccio	page	<title>Verdaccio
+Uptime Kuma	page	<title>Uptime Kuma
+# Libraries that build tools such as Vite put together in one script
+React	js	version: ?"[0-9]+(\.[0-9]+)+", ?rendererPackageName: ?"react-dom"
+React Router	js	__reactRouterVersion ?= ?("[0-9]+(\.[0-9]+)*"|[A-Za-z_$][A-Za-z0-9_$]*)
+Lenis	js	window\.lenisVersion ?= ?("[0-9]+(\.[0-9]+)+"|[A-Za-z_$][A-Za-z0-9_$]*)
+Framer Motion	js	"framerAppearId"|window\.MotionIsMounted
+Lucide	js	@license lucide-react v[0-9]+(\.[0-9]+)+|\[lucide\]:
+Tailwind CSS	css	! tailwindcss v[0-9]+(\.[0-9]+)+|--tw-(ring-offset-shadow|border-spacing-x|translate-x):
+shadcn/ui	css	--popover-foreground:
+# Services that the website sends its visitors to
+PayPal	js	https://www\.paypal\.com/(paypalme|donate|sdk/js|cgi-bin/webscr|ncp/payment)|https://(www\.)?paypal\.me/
+PayPal	page	https://www\.paypal\.com/(paypalme|donate|sdk/js|cgi-bin/webscr|ncp/payment)|https://(www\.)?paypal\.me/
+Calendly	js	https://(assets\.)?calendly\.com/
+Calendly	page	https://(assets\.)?calendly\.com/

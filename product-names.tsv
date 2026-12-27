@@ -1,0 +1,380 @@
+# The vendor and product under which NVD files the CVEs of a technology.
+# Every name was looked up in NVD on 2026-12-27 and has at least one CVE there.
+# technology, vendor, product
+Adminer	adminer	adminer
+Adobe ColdFusion	adobe	coldfusion
+Adobe Experience Manager Edge Delivery Services	adobe	experience_manager
+Adobe Experience Manager Franklin	adobe	experience_manager
+Adobe Flash	adobe	flash
+Adobe GoLive	adobe	golive
+Adobe RoboHelp	adobe	robohelp
+Ajv	ajv.js	ajv
+Akka HTTP	lightbend	akka_http
+Alertmanager	prometheus	alertmanager
+All in One SEO	aioseo	all_in_one_seo
+All in One SEO Pack	aioseo	all_in_one_seo
+AngularJS	angularjs	angularjs
+AOLserver	aol	aolserver
+Apache ActiveMQ	apache	activemq
+Apache Airflow	apache	airflow
+Apache APISIX	apache	apisix
+Apache HTTP Server	apache	http_server
+Apache JSPWiki	apache	jspwiki
+Apache Solr	apache	solr
+Apache Struts	apache	struts
+Apache Superset	apache	superset
+Apache Tomcat	apache	tomcat
+Apache Traffic Server	apache	traffic_server
+Apache Wicket	apache	wicket
+Appwrite	appwrite	appwrite
+Arastta	arastta	ecommerce
+Artifactory	jfrog	artifactory
+Artifactory Web Server	jfrog	artifactory
+Astro	astro	astro
+Atlassian Bitbucket	atlassian	bitbucket
+Atlassian Confluence	atlassian	confluence_server
+Atlassian FishEye	atlassian	fisheye
+Atlassian Jira	atlassian	jira
+Auth0	auth0	auth0.js
+AWStats	laurent_destailleur	awstats
+Axios	axios	axios
+Backbone.js	backbone_project	backbone
+Backdrop	backdropcms	backdrop
+BigTree CMS	bigtreecms	bigtree_cms
+Bigware	bigware	bigware_shop
+Blinger	blinger	blinger
+BookStack	bookstackapp	bookstack
+Bootstrap Table	bootstrap-table	bootstrap_table
+Bugzilla	mozilla	bugzilla
+Cacti	cacti	cacti
+CakePHP	cakephp	cakephp
+Canvas LMS	instructure	canvas_learning_management_service
+Chamilo	chamilo	chamilo_lms
+Chart.js	chartjs	chart.js
+Cherokee	cherokee-project	cherokee
+CKEditor	ckeditor	ckeditor
+CMS Made Simple	cmsmadesimple	cms_made_simple
+CMSimple	cmsimple	cmsimple
+Coaster CMS	web-feet	coaster_cms
+CodeIgniter	codeigniter	codeigniter
+CodeMirror	codemirror	codemirror
+Commerce Server	microsoft	commerce_server
+Concrete CMS	concretecms	concrete_cms
+Contact Form 7	rocklobster	contact_form_7
+Contao	contao	contao_cms
+Contenido	contenido	contendio
+Coppermine	coppermine-gallery	coppermine_photo_gallery
+Cosmoshop	cosmoshop	cosmoshop
+Cotonti	cotonti	cotonti_siena
+CouchDB	apache	couchdb
+cPanel	cpanel	cpanel
+Craft CMS	craftcms	craft_cms
+crypto-js	crypto-js_project	crypto-js
+CubeCart	cubecart	cubecart
+DataLife Engine	dleviet	datalife_engine
+DataTables	datatables	datatables.net
+DedeCMS	dedecms	dedecms
+DeskPro	deskpro	deskpro
+DirectAdmin	directadmin	directadmin
+Directus	monospace	directus
+Discourse	discourse	discourse
+Disqus	disqus	disqus_comment_system
+Django	djangoproject	django
+DNN	dnnsoftware	dotnetnuke
+Docker	docker	engine
+Dojo	dojotoolkit	dojo
+DokuWiki	dokuwiki	dokuwiki
+Dolibarr	dolibarr	dolibarr
+DOMPurify	cure53	dompurify
+Dotclear	dotclear	dotclear
+Doxygen	doxygen	doxygen
+DreamWeaver	adobe	dreamweaver
+Drupal Commerce	commerceguys	commerce
+EC-CUBE	lockon	ec-cube
+ECharts	apache	echarts
+EJS	ejs	ejs
+Ektron CMS	ektron	ektron_content_management_system
+Elasticsearch	elastic	elasticsearch
+Eleanor CMS	eleanor-cms	eleanor_cms
+Elementor	elementor	website_builder
+Elgg	elgg	elgg
+elliptic	indutny	elliptic
+EmbedThis Appweb	embedthis	appweb
+Ember.js	emberjs	ember.js
+Envoy	envoyproxy	envoy
+ERPNext	frappe	erpnext
+EspoCRM	espocrm	espocrm
+Etherpad	etherpad	etherpad
+Express	openjsf	express
+ExpressionEngine	ellislab	expressionengine
+ExtJS	sencha	ext_js
+eZ Publish	ez	ez_publish
+F5 BigIP	f5	big-ip
+Flarum	flarum	flarum
+Flask	palletsprojects	flask
+Flurry Analytics	flurry	flurry-analytics-android
+FluxBB	fluxbb	fluxbb
+Forge	digitalbazaar	forge
+Fork CMS	fork-cms	fork_cms
+Formstone	formstone	formstone
+Foswiki	foswiki	foswiki
+Froala Editor	froala	froala_editor
+FrontPage	microsoft	frontpage
+FUDforum	fudforum	fudforum
+Gerrit	google	gerrit
+GetSimple CMS	get-simple	getsimple_cms
+Ghost	ghost	ghost
+git	git-scm	git
+Gitea	gitea	gitea
+GitLab	gitlab	gitlab
+gitlist	gitlist	gitlist
+GlassFish	oracle	glassfish_server
+GLPI	glpi-project	glpi
+Go	golang	go
+GoAhead	embedthis	goahead
+Gogs	gogs	gogs
+Google Web Toolkit	google	web_toolkit
+Grafana	grafana	grafana
+GrapesJS	grapesjs	grapesjs
+Gunicorn	gunicorn	gunicorn
+Handlebars	handlebarsjs	handlebars
+HashiCorp Consul	hashicorp	consul
+HashiCorp Vault	hashicorp	vault
+Hasura	hasura	graphql_engine
+HCL Digital Experience	ibm	websphere_portal
+HCL Domino	ibm	lotus_domino
+HHVM	facebook	hhvm
+Highcharts	highcharts	highcharts
+highlight.js	highlightjs	highlight.js
+i18next	i18next	i18next
+IBM DataPower	ibm	datapower_gateway
+IBM HTTP Server	ibm	http_server
+IBM WebSphere Application Server	ibm	websphere_application_server
+ILIAS	ilias	ilias
+Immer	immer_project	immer
+Immutable.js	immutable-js	immutable
+ImpressCMS	impresscms	impresscms
+ImpressPages	impresspages	impresspages_cms
+Indexhibit	indexhibit	indexhibit
+InfluxDB	influxdata	influxdb
+InstantCMS	instantcms	instantcms
+J2Store	j2store	j2store
+JBoss Web	redhat	jbossweb
+Jekyll	jekyllrb	jekyll
+Jellyfin	jellyfin	jellyfin
+Jenkins	jenkins	jenkins
+Jetty	eclipse	jetty
+JFrog Artifactory	jfrog	artifactory
+jQuery Validation	jqueryvalidation	jquery_validation
+jsPDF	parall	jspdf
+JSZip	jszip_project	jszip
+Jupyter Server	jupyter	jupyter_server
+Kanboard	kanboard	kanboard
+KaTeX	katex	katex
+Kentico CMS	kentico	kentico_cms
+Keycloak	redhat	keycloak
+Kibana	elastic	kibana
+Kirby	getkirby	kirby
+Knockout.js	knockoutjs	knockout
+Koha	koha	koha
+Kohana	kohanaframework	kohana
+Kong	konghq	kong_gateway
+Kotlin	jetbrains	kotlin
+Ktor	jetbrains	ktor
+Kubernetes Dashboard	kubernetes	kubernetes
+Laravel	laravel	framework
+Leaflet	leafletjs	leaflet
+Lemmy	join-lemmy	lemmy
+LEPTON	lepton-cms	lepton
+Liferay	liferay	liferay_portal
+Lift	liftweb	lift
+Lighttpd	lighttpd	lighttpd
+LimeSurvey	limesurvey	limesurvey
+Lua	lua	lua
+Luxon	momentjs	luxon
+Magnolia CMS	magnolia-cms	magnolia_cms
+MailChimp	thinkshout	mailchimp
+Mailman	gnu	mailman
+MantisBT	mantisbt	mantisbt
+markdown-it	markdown-it_project	markdown-it
+Marked	marked_project	marked
+Matomo	matomo	matomo
+Matomo Analytics	matomo	matomo
+Mattermost	mattermost	mattermost_server
+Mautic	mautic	mautic
+MediaWiki	mediawiki	mediawiki
+Metabase	metabase	metabase
+Microsoft ASP.NET	microsoft	asp.net
+Microsoft Excel	microsoft	excel
+Microsoft Exchange Server	microsoft	exchange_server
+Microsoft PowerPoint	microsoft	powerpoint
+Microsoft Publisher	microsoft	publisher
+Microsoft SharePoint	microsoft	sharepoint_server
+Microsoft Word	microsoft	word
+Microweber	microweber	microweber
+MinIO	minio	minio
+MochiWeb	mochiweb_project	mochiweb
+Modified eCommerce	modified-shop	modified_ecommerce_shopsoftware
+MODX	modx	modx_revolution
+mod_perl	apache	mod_perl
+mod_python	apache	mod_python
+mod_ssl	modssl	mod_ssl
+mod_wsgi	modwsgi	mod_wsgi
+MoinMoin	moinmo	moinmoin
+Mollom	acquia	mollom
+Mongrel	mongrel	mongrel
+Mono	mono	mono
+Movable Type	sixapart	movable_type
+Mura CMS	blueriver	muracms
+Mustache	mustache.js_project	mustache.js
+MyBB	mybb	mybb
+MySQL	mysql	mysql
+n8n	n8n	n8n
+Nagios	nagios	nagios
+NamelessMC	namelessmc	nameless
+Nelio Testing	neliosoftware	nelio_ab_testing
+Neo4j	neo4j	neo4j
+Nextcloud	nextcloud	nextcloud_server
+NextGEN Gallery	imagely	nextgen_gallery
+NexusPHP	nexusphp	nexusphp
+NodeBB	nodebb	nodebb
+Nuxt.js	nuxt	nuxt
+October CMS	octobercms	october
+Odoo	odoo	odoo
+Okta	okta	*
+Omeka	omeka	omeka
+Open Classifieds	open-classifieds	open_classifieds
+Open Journal Systems	public_knowledge_project	open_journal_systems
+Open Web Analytics	openwebanalytics	open_web_analytics
+Open-Xchange App Suite	open-xchange	app_suite
+OpenBSD httpd	openbsd	openbsd
+OpenCart	opencart	opencart
+OpenCms	alkacon	opencms
+OpenSearch	amazon	opensearch
+OpenX	openx	openx
+Optimizely Content Management	episerver	episerver
+Oracle Application Server	oracle	application_server
+Oracle Commerce	oracle	commerce_platform
+Oracle HTTP Server	oracle	http_server
+Oracle Web Cache	oracle	web_cache
+Oracle WebLogic Server	oracle	weblogic_server
+Orchard Core	orchardcore	orchard_core
+osTicket	enhancesoft	osticket
+Outlook Web App	microsoft	exchange_server
+ownCloud	owncloud	owncloud
+Pagekit	pagekit	pagekit
+Papa Parse	papaparse	papaparse
+Payara	payara	payara
+PayPal	paypal	paypal
+PHP-Nuke	phpnuke	php-nuke
+phpBB	phpbb	phpbb
+phpCMS	phpcms	phpcms
+phpMyAdmin	phpmyadmin	phpmyadmin
+phpPgAdmin	phppgadmin_project	phppgadmin
+Phusion Passenger	phusion	passenger
+Pimcore	pimcore	pimcore
+Piwigo	piwigo	piwigo
+Play	playframework	play_framework
+Plesk	plesk	plesk
+Pligg	pligg	pligg_cms
+Plone	plone	plone
+Plupload	plupload	plupload
+Portainer	portainer	portainer
+PostHog	posthog	posthog-js
+Powerfolio	pwrplugins	powerfolio
+Preact	preactjs	preact
+PrestaShop	prestashop	prestashop
+Prism	prismjs	prism
+PrivateBin	privatebin	privatebin
+Progress Sitefinity	progress	sitefinity
+Progress WS_FTP	progress	ws_ftp_server
+Prometheus	prometheus	prometheus
+Prototype	prototypejs	prototype
+Pulse Secure	pulsesecure	pulse_connect_secure
+Puma	puma	puma
+Pygments	pygments	pygments
+qs	qs_project	qs
+Quick.CMS	opensolution	quick.cms
+Quill	slab	quill
+RabbitMQ	pivotal_software	rabbitmq
+Radar	f-secure	radar
+Redis	redislabs	redis
+Redmine	redmine	redmine
+Resin	caucho	resin
+Rocket.Chat	rocket.chat	rocket.chat
+RoundCube	roundcube	webmail
+Ruby	ruby-lang	ruby
+Ruby on Rails	rubyonrails	rails
+Sakai	sakailms	sakai
+Salesforce	salesforce	*
+sanitize-html	apostrophecms	sanitize-html
+SAP Commerce Cloud	sap	commerce_cloud
+SeaweedFS	seaweedfs	seaweedfs
+Select2	select2	select2
+Sentry	sentry	sentry
+Shopware	shopware	shopware
+Showdown	showdownjs	showdown
+Simple Machines Forum	simplemachines	simple_machine_forum
+Sitecore	sitecore	experience_platform
+Sitepark IES	sitepark	information_enterprise_server
+Snipe-IT	snipeitapp	snipe-it
+Socket.io	socket	socket.io
+Solidus	nebulab	solidus
+Solr	apache	solr
+SonarQube	sonarsource	sonarqube
+Sonarr	sonarr	sonarr
+Sonatype Nexus	sonatype	nexus_repository_manager
+SPIP	spip	spip
+Spring	vmware	spring_framework
+SQLite	sqlite	sqlite
+SquirrelMail	squirrelmail	squirrelmail
+Squiz Matrix	squiz	matrix
+Statamic	statamic	statamic
+Strapi	strapi	strapi
+Subversion	apache	subversion
+SuiteCRM	salesagility	suitecrm
+Summernote	summernote	summernote
+Svelte	svelte	svelte
+SvelteKit	svelte	sveltekit
+Swagger UI	smartbear	swagger_ui
+Swiper	swiperjs	swiper
+Symfony	sensiolabs	symfony
+Telerik	progress	telerik_ui_for_asp.net_ajax
+Tengine	alibaba	tengine
+ThinkPHP	thinkphp	thinkphp
+thttpd	acme	thttpd
+TinyMCE	tiny	tinymce
+Tornado	tornadoweb	tornado
+Traefik	traefik	traefik
+TYPO3 CMS	typo3	typo3
+Umbraco	umbraco	umbraco_cms
+Underscore.js	underscorejs	underscore
+Undertow	redhat	undertow
+Uvicorn	encode	uvicorn
+Validator.js	validator_project	validator
+Varnish	varnish_cache_project	varnish_cache
+vBulletin	vbulletin	vbulletin
+Verdaccio	verdaccio	verdaccio
+VideoJS	videojs	video.js
+Vikunja	vikunja	vikunja
+Vite	vitejs	vite
+Vtiger	vtiger	vtiger_crm
+Wagtail	torchbox	wagtail
+webEdition	webedition	webedition_cms
+Webmin	webmin	webmin
+Webpack	webpack.js	webpack
+WEBrick	ruby-lang	webrick
+WebSphere	ibm	websphere_application_server
+Werkzeug	palletsprojects	werkzeug
+WildFly	redhat	wildfly
+WooCommerce	woocommerce	woocommerce
+Xiuno BBS	xiuno	xiunobbs
+XWiki	xwiki	xwiki
+Yclas	open-classifieds	open_classifieds
+Yii	yiiframework	yii
+Yoast SEO	yoast	yoast_seo
+Zabbix	zabbix	zabbix
+Zend	zend	zend_server
+Zeta Producer	zeta-producer	zeta_producer
+Zimbra	synacor	zimbra_collaboration_suite
+Zod	zod	zod

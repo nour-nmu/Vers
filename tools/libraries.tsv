@@ -1,0 +1,102 @@
+# Libraries whose releases tools/build-library-functions.js compares.
+# technology (the name that Vers uses), npm packages that contain it, "alone" to leave out the
+# packages that it is tied to
+React	react-dom
+React Router	react-router-dom,react-router
+Vue.js	vue
+Vue Router	vue-router
+Vuex	vuex
+Pinia	pinia
+Preact	preact
+Svelte	svelte
+Angular	@angular/core
+Alpine.js	alpinejs
+Knockout.js	knockout
+Backbone.js	backbone
+Mithril.js	mithril
+jQuery	jquery
+Lodash	lodash,lodash-es
+Underscore.js	underscore
+Moment.js	moment
+Day.js	dayjs
+Luxon	luxon
+date-fns	date-fns
+Axios	axios	alone
+DOMPurify	dompurify
+sanitize-html	sanitize-html
+Marked	marked
+markdown-it	markdown-it
+Showdown	showdown
+Highlight.js	highlight.js
+Prism	prismjs
+Handlebars	handlebars
+Mustache	mustache
+EJS	ejs
+Socket.io	socket.io-client	alone
+Chart.js	chart.js
+D3	d3
+ECharts	echarts
+Three.js	three
+Leaflet	leaflet
+Quill	quill
+Slate	slate
+CodeMirror	codemirror
+PDF.js	pdfjs-dist
+Video.js	video.js
+Hls.js	hls.js
+Plyr	plyr
+Swiper	swiper
+Slick	slick-carousel
+Embla Carousel	embla-carousel
+GSAP	gsap
+Anime.js	animejs
+AOS	aos
+Lenis	lenis
+Framer Motion	framer-motion
+lottie-web	lottie-web
+Bootstrap	bootstrap
+Popper	@popperjs/core
+SweetAlert2	sweetalert2
+toastr	toastr
+React Toastify	react-toastify
+Sonner	sonner
+React Select	react-select
+Formik	formik
+Yup	yup
+Zod	zod
+React Hook Form	react-hook-form
+Redux	redux
+Redux Toolkit	@reduxjs/toolkit
+MobX	mobx
+Zustand	zustand
+RxJS	rxjs
+Immer	immer
+Immutable.js	immutable
+crypto-js	crypto-js
+JSEncrypt	jsencrypt
+elliptic	elliptic
+Forge	node-forge
+qs	qs
+Validator.js	validator
+Ajv	ajv
+i18next	i18next
+Apollo Client	@apollo/client
+TanStack Query	@tanstack/react-query,@tanstack/vue-query
+SWR	swr	alone
+Sentry	@sentry/browser
+PostHog	posthog-js
+Mixpanel	mixpanel-browser
+jsPDF	jspdf
+html2canvas	html2canvas
+Papa Parse	papaparse
+JSZip	jszip
+FullCalendar	@fullcalendar/core
+htmx	htmx.org
+Select2	select2
+DataTables	datatables.net
+KaTeX	katex
+Cropper.js	cropperjs
+Dropzone	dropzone
+React Helmet	react-helmet,react-helmet-async	alone
+Emotion	@emotion/react
+styled-components	styled-components

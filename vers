@@ -20,6 +20,14 @@ readonly SCHEMA_VERSION="1.0"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FINGERPRINTS_DB="${FINGERPRINTS_DB:-${SCRIPT_DIR}/fingerprints.db}"
 RELEASE_FILES_DB="${RELEASE_FILES_DB:-${SCRIPT_DIR}/release-files.tsv}"
+LIBRARY_SIGNATURES_DB="${LIBRARY_SIGNATURES_DB:-${SCRIPT_DIR}/library-signatures.tsv}"
+LIBRARY_FUNCTIONS_DB="${LIBRARY_FUNCTIONS_DB:-${SCRIPT_DIR}/library-functions.tsv.gz}"
+VERSION_PAGES_DB="${VERSION_PAGES_DB:-${SCRIPT_DIR}/version-pages.tsv}"
+PRODUCT_NAMES_DB="${PRODUCT_NAMES_DB:-${SCRIPT_DIR}/product-names.tsv}"
+# Wappalyzer's list of technologies, as kept by projectdiscovery/wappalyzergo
+BROWSER_FINGERPRINTS="${BROWSER_FINGERPRINTS:-${SCRIPT_DIR}/fingerprints_data.json}"
+BROWSER_TIMEOUT_SECS=60
+BUNDLE_TIMEOUT_SECS=90
 
 TARGET_URL=""
 MODE="standard"          # passive | standard | deep
@@ -117,12 +125,18 @@ declare -A SOURCE_RANK=(
   [testssl]=80
   [retire]=70
   [wappy]=65
+  [browser]=62
   [whatweb]=60
   [nuclei]=55
   [httpx]=50
   [vers]=35
   [amass]=20
 )
+
+# Names in the technology list, by their letters and digits: [chartjs]="Chart.js"
+declare -A LISTED_NAMES=()
+# NVD's vendor and product for a technology: [Grafana]="grafana|grafana"
+declare -A PRODUCT_NAMES=()
 
 # Plugin registry — append a function name to add a tool.
 PASSIVE_STAGES=()
@@ -301,8 +315,7 @@ version_type_of() {
 version_is_refinement() {
   local a="${1:-}" b="${2:-}"
   [[ -z "$a" || -z "$b" || "$a" == "$b" ]] && return 1
-  [[ "$a" == "$b".* ]] && return 0
-  return 1
+  [[ "$a" == "$b".* || "$a" == "$b"-[0-9]* ]]  # 3.53.0-01 is build 01 of 3.53.0
 }
 
 # True when an exact version is compatible with a major-only version.
@@ -354,12 +367,15 @@ tech_identity() {
     Perl)               printf 'perl|perl|a|%s|%s' "" "" ;;
     OpenSSL)            printf 'openssl|openssl|a|%s|%s' "" "" ;;
     jQuery)             printf 'jquery|jquery|a|npm|jquery' ;;
-    "jQuery UI")        printf 'jquery|jquery_ui|a|npm|jquery-ui' ;;
+    "jQuery UI")        printf 'jqueryui|jquery_ui|a|npm|jquery-ui' ;;
     "jQuery Migrate")   printf 'jquery|jquery_migrate|a|npm|jquery-migrate' ;;
     React)              printf 'facebook|react|a|npm|react' ;;
+    "React Router")     printf 'shopify|react-router|a|npm|react-router' ;;
     "Vue.js")           printf 'vuejs|vue|a|npm|vue' ;;
     Angular)            printf 'google|angular|a|npm|@angular/core' ;;
     Bootstrap)          printf 'getbootstrap|bootstrap|a|npm|bootstrap' ;;
+    YUI)                printf 'yahoo|yui|a|npm|yui' ;;
+    MathJax)            printf 'mathjax|mathjax|a|npm|mathjax' ;;
     Lodash)             printf 'lodash|lodash|a|npm|lodash' ;;
     "Moment.js")        printf 'momentjs|moment|a|npm|moment' ;;
     "Next.js")          printf 'vercel|next.js|a|npm|next' ;;
@@ -390,7 +406,6 @@ tech_identity() {
     "Adobe Experience Manager") printf 'adobe|experience_manager|a|%s|%s' "" "" ;;
     "Google Analytics") printf 'google|analytics|a|%s|%s' "" "" ;;
     "Google Tag Manager") printf 'google|tag_manager|a|%s|%s' "" "" ;;
-    "Font Awesome")     printf 'fontawesome|font_awesome|a|npm|@fortawesome/fontawesome-free' ;;
     TLS)                printf 'ietf|tls|p|%s|%s' "" "" ;;
     "HTTP/2")           printf 'ietf|http/2|p|%s|%s' "" "" ;;
     "HTTP/3")           printf 'ietf|http/3|p|%s|%s' "" "" ;;
@@ -903,7 +918,8 @@ fetch_page() {
   host="$(url_host "$url")"
   body="$(mktemp "$VERS_TMPDIR/page.XXXXXX")" || return 0
   for hop in 1 2 3 4 5; do
-    next="$(run_timed curl -sS -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
+    # -k: a website with an expired certificate can still be examined. Nothing secret is sent.
+    next="$(run_timed curl -sSk -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" \
       -o "$body" -w '%{redirect_url}' "$url" 2>/dev/null)" || break
     if [[ -z "$next" ]]; then
       printf '%s' "$url" > "$VERS_TMPDIR/page.url"
@@ -918,6 +934,9 @@ fetch_page() {
   done
   rm -f "$body"
 }
+
+# A URL without its query, default port and last slash, to compare two of them.
+plain_url() { sed -E 's/[?#].*$//; s#^(http://[^/]+):80(/|$)#\1\2#; s#^(https://[^/]+):443(/|$)#\1\2#; s#/$##' <<< "$1"; }
 
 # Absolute URL of a link found on the page at BASE, resolved as a browser would.
 resolve_url() {
@@ -935,8 +954,29 @@ resolve_url() {
 # Script URLs in a page, one per line. Quotes around src are optional in HTML.
 page_scripts() {
   printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | grep -oiE "<script[^>]*[[:space:]]src *= *(\"[^\"]+|'[^']+|[^\"' >]+)" \
-    | sed -E "s/^.*[[:space:]][sS][rR][cC] *= *[\"']?//; s/^ +//; s/ +$//; s/&amp;/\&/g" || true
+    | grep -oiE "<script[^>]*[[:space:]]src *= *(\"[^\"]+|'[^']+|[^\"' >]+)|<link[^>]*modulepreload[^>]*>" \
+    | sed -E "/^<link/I s/^.*[[:space:]]href *= *(\"[^\"]+|'[^']+|[^\"' >]+).*$/ src=\1/I
+        s/^.*[[:space:]][sS][rR][cC] *= *[\"']?//; s/^ +//; s/ +$//; s/&amp;/\&/g" || true
+}
+
+# Script URLs that inline code names instead of a <script src>, as module loaders such as
+# RequireJS do, often without ".js". Only on the page's own host: page (1), page URL (2).
+inline_script_urls() {
+  local ref
+  while IFS= read -r ref; do
+    ref="$(resolve_url "$2" "$ref")"
+    [[ "$(url_host "$ref")" == "$(url_host "$2")" ]] || continue
+    [[ "$ref" == *.js ]] || ref+=".js"
+    printf '%s\n' "$ref"
+  done < <(printf '%s' "$1" | sed 's#\\/#/#g' \
+    | grep -oE "[\"'](https?:/)?/[^\"' <>?]+\.(js|min)[\"']" | tr -d "\"'" | awk '!seen[$0]++' || true)
+}
+
+# Stylesheet URLs in a page, one per line.
+page_stylesheets() {
+  printf '%s' "$1" | tr '\n\r\t' '   ' | grep -oiE '<link[^>]*>' | grep -iE 'rel *= *["'\'']?stylesheet' \
+    | grep -oiE "[[:space:]]href *= *(\"[^\"]+|'[^']+|[^\"' >]+)" \
+    | sed -E "s/^ *[hH][rR][eE][fF] *= *[\"']?//; s/&amp;/\&/g" || true
 }
 
 # Set OFFHOST_REDIRECT to the first URL on another host that TARGET_URL redirects
@@ -968,7 +1008,7 @@ first_live_url() {
 canonical_source() {
   case "${1:-unknown}" in
     amass-ct)            printf 'amass' ;;
-    fingerprints.db|release-files) printf 'fingerprints' ;;
+    fingerprints.db|release-files|library-signatures|library-functions|version-pages) printf 'fingerprints' ;;
     whatweb-aggressive)  printf 'whatweb' ;;
     fallback-curl|meta-generator|readme.html|rss-generator|asset-ver)
                          printf 'vers' ;;
@@ -1062,6 +1102,7 @@ normalize_tech() {
     *" "com_*|*" "mod_*|*" "plg_*|com_*|mod_*|plg_*) ;;
     *) n="${n//_/ }" ;;
   esac
+  n="${n%%(*}"   # "jetty(9.4.50.v20221201)"
   # Strip common asset suffixes so "jquery.min.js" and "bootstrap.min.css"
   # normalize to their technology names.
   n="${n%.js}"
@@ -1070,6 +1111,26 @@ normalize_tech() {
   case "$n" in
     "apache http server"|"apache httpd"|"httpd"|"apache-httpd") printf 'Apache' ;;
     "nginx") printf 'Nginx' ;;
+    "weblogic"|"bea weblogic server"|"weblogic server") printf 'Oracle WebLogic Server' ;;
+    "webmail") printf 'RoundCube' ;;
+    "node-red") printf 'Node-RED' ;;
+    "consul"|"consul-hashicorp"|"hashicorp consul") printf 'HashiCorp Consul' ;;
+    "vault"|"hashicorp vault"|"hashicorp-vault") printf 'HashiCorp Vault' ;;
+    "nexus"|"nexus repository manager"|"nexus-repository-manager"|"nexus repository"|\
+    "sonatype nexus repository manager"|"sonatype-nexus-repository-manager") printf 'Sonatype Nexus' ;;
+    "elastic-database") printf 'Elasticsearch' ;;
+    "tornadoserver"|"tornado") printf 'Tornado' ;;
+    "sonarqubes") printf 'SonarQube' ;;
+    "airflow"|"apache airflow") printf 'Apache Airflow' ;;
+    "n8n"|"n8n.io") printf 'n8n' ;;
+    "neo4j") printf 'Neo4j' ;;
+    "opensearch") printf 'OpenSearch' ;;
+    "nextcloud server") printf 'Nextcloud' ;;
+    "apilayer-caddy") printf 'Caddy' ;;
+    "jquery.datatables"|"datatables.net") printf 'DataTables' ;;
+    "prototypejs") printf 'Prototype' ;;
+    "jquery-validation"|"jquery.validation") printf 'jQuery Validation' ;;
+    "matomo analytics") printf 'Matomo' ;;
     "microsoft-iis"|"microsoft iis"|"microsoft iis httpd"|"iis") printf 'IIS' ;;
     "php") printf 'PHP' ;;
     "asp.net"|"aspnet"|"microsoft asp.net"|"asp net"|"microsoft asp net") printf 'ASP.NET' ;;
@@ -1087,9 +1148,13 @@ normalize_tech() {
     "jquery") printf 'jQuery' ;;
     "jquery ui"|"jquery-ui") printf 'jQuery UI' ;;
     "jquery migrate"|"jquery-migrate") printf 'jQuery Migrate' ;;
-    "react"|"react.js"|"reactjs") printf 'React' ;;
+    "react"|"react.js"|"reactjs"|"react-dom") printf 'React' ;;
+    "react router"|"react-router"|"react-router-dom") printf 'React Router' ;;
+    "shadcn/ui") printf 'shadcn/ui' ;;
+    "paypal") printf 'PayPal' ;;
     "vue"|"vue.js"|"vuejs") printf 'Vue.js' ;;
-    "angular"|"angularjs"|"angular.js") printf 'Angular' ;;
+    "angular") printf 'Angular' ;;
+    "angularjs"|"angular.js") printf 'AngularJS' ;;
     "wordpress") printf 'WordPress' ;;
     "drupal") printf 'Drupal' ;;
     "joomla"|"joomla!") printf 'Joomla' ;;
@@ -1124,6 +1189,25 @@ normalize_tech() {
     "google analytics") printf 'Google Analytics' ;;
     "google tag manager") printf 'Google Tag Manager' ;;
     "font awesome") printf 'Font Awesome' ;;
+    "requirejs"|"require.js"|"require") printf 'RequireJS' ;;
+    "yui") printf 'YUI' ;;
+    "mathjax") printf 'MathJax' ;;
+    "core-js") printf 'core-js' ;;
+    "i18next") printf 'i18next' ;;
+    "date-fns") printf 'date-fns' ;;
+    "qs") printf 'qs' ;;
+    "elliptic") printf 'elliptic' ;;
+    "lottie-web") printf 'lottie-web' ;;
+    "limesurvey") printf 'LimeSurvey' ;;
+    "snipe-it") printf 'Snipe-IT' ;;
+    "ilias") printf 'ILIAS' ;;
+    "jsencrypt") printf 'JSEncrypt' ;;
+    "sanitize-html") printf 'sanitize-html' ;;
+    "markdown-it") printf 'markdown-it' ;;
+    "ejs") printf 'EJS' ;;
+    "tanstack query") printf 'TanStack Query' ;;
+    "swr") printf 'SWR' ;;
+    "lucide"|"lucide-react"|"lucide-vue-next") printf 'Lucide' ;;
     "http/3") printf 'HTTP/3' ;;
     "http/2") printf 'HTTP/2' ;;
     "tls") printf 'TLS' ;;
@@ -1140,6 +1224,13 @@ normalize_tech() {
     "amazon linux") printf 'Amazon Linux' ;;
     "microsoft windows server"|"windows server") printf 'Windows Server' ;;
     *)
+      # The list's spelling, with or without "js" at the end
+      local key
+      key="$(name_key "$n")"
+      if [[ -n "$key" && -n "${LISTED_NAMES[$key]:-${LISTED_NAMES[${key}js]:-}}" ]]; then
+        printf '%s' "${LISTED_NAMES[$key]:-${LISTED_NAMES[${key}js]}}"
+        return 0
+      fi
       # Title-case remaining tokens
       printf '%s' "$n" | awk '{
         for (i=1;i<=NF;i++) {
@@ -1167,17 +1258,19 @@ is_noise_technology() {
     "content-security-policy"|"cache-control"|"expires"|"pragma"|\
     "vary"|"etag"|"last-modified"|"age"|"date"|"connection"|\
     "transfer-encoding"|"accept-ranges"|"link"|"set-cookie"|\
-    "www-authenticate"|"alt-svc"|"referrer-policy"|\
+    "www-authenticate"|"basic"|"basic-auth"|"warning"|"alt-svc"|"referrer-policy"|\
     "permissions-policy"|"feature-policy"|"uncommonheaders"|\
     "country"|"ip"|"title"|"html5"|"script"|"metagenerator"|\
-    "passwordfield"|"email"|"frame"|"object"|\
+    "passwordfield"|"email"|"frame"|"object"|"poweredby"|\
+    "prometheus-time-series-collection-and-processing-server"|\
+    "react-is"|"scheduler"|"pwa"|"rss"|"module federation"|\
     "httpserver"|"open graph"|"open-graph-protocol"|"priority hints"|\
     "priority-hints")
       return 0
       ;;
   esac
   case "$n" in
-    x-*|content-*|access-control-*|cross-origin-*|cf-*|x-amz-*)
+    meta-*|x-*|content-*|access-control-*|cross-origin-*|cf-*|x-amz-*)
       return 0
       ;;
   esac
@@ -1325,6 +1418,12 @@ version_in_range() {
     && [[ "$(version_compare_numeric "$v" "$hi")" != "1" ]]
 }
 
+# True when every release of the range has this major version.
+range_within_major() {
+  [[ "$2" =~ ^([0-9]+)[0-9.]*[[:space:]]*[-,][[:space:]]*([0-9]+)[0-9.]*$ ]] \
+    && [[ "${BASH_REMATCH[1]}" == "$1" && "${BASH_REMATCH[2]}" == "$1" ]]
+}
+
 range_major_matches() {
   local major="${1:-}" range="${2:-}"
   [[ "$range" =~ ^([0-9]+(\.[0-9]+)*)[[:space:]]*[-,][[:space:]]*([0-9]+(\.[0-9]+)*)$ ]] || return 1
@@ -1335,6 +1434,13 @@ range_major_matches() {
 set_tech_identity() {
   local tech="$1" identity vendor product cpe_type ecosystem package
   identity="$(tech_identity "$tech")"
+  # NVD's own spelling, checked against NVD, comes first.
+  local key
+  key="$(name_key "$tech")"
+  if [[ -n "$key" && -n "${PRODUCT_NAMES[$key]:-}" ]]; then
+    IFS='|' read -r vendor product cpe_type ecosystem package <<< "$identity"
+    identity="${PRODUCT_NAMES[$key]}|a|${ecosystem}|${package}"
+  fi
   IFS='|' read -r vendor product cpe_type ecosystem package <<< "$identity"
   FINDINGS_VENDOR[$tech]="$vendor"
   FINDINGS_PRODUCT[$tech]="$product"
@@ -1383,6 +1489,12 @@ versions_conflict() {
       range_major_matches "$b" "$a" && return 1
       return 0
       ;;
+    Range:Range)
+      # Ranges that share a release can both be right.
+      version_in_range "${a%% *}" "$b" && return 1
+      version_in_range "${b%% *}" "$a" && return 1
+      return 0
+      ;;
     *)
       return 0
       ;;
@@ -1397,6 +1509,10 @@ should_replace_version() {
   local old_type="${1:-Unknown}" old_vconf="${2:-none}" old_ver="${3:-}" old_src="${4:-unknown}"
   local new_type="${5:-Unknown}" new_vconf="${6:-none}" new_ver="${7:-}" new_src="${8:-unknown}"
   local old_tr new_tr old_cr new_cr
+
+  # "6.21.0 - 6.24.0" says more than "6".
+  [[ "$old_type:$new_type" == "Major:Range" ]] && range_within_major "$old_ver" "$new_ver" && return 0
+  [[ "$old_type:$new_type" == "Range:Major" ]] && range_within_major "$new_ver" "$old_ver" && return 1
 
   old_tr="$(version_type_rank "$old_type")"
   new_tr="$(version_type_rank "$new_type")"
@@ -1720,13 +1836,14 @@ guess_category() {
     MySQL|MariaDB|PostgreSQL|MongoDB|Redis) printf 'Database' ;;
     HAProxy|F5|"AWS ELB") printf 'Load Balancer' ;;
     Schannel|TLS) printf 'TLS' ;;
-    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS") printf 'JavaScript' ;;
+    jQuery|"jQuery UI"|"jQuery Migrate"|React|Vue.js|Angular|AngularJS|Bootstrap|Lodash|Moment.js|Next.js|Nuxt|"Tailwind CSS"|RequireJS|YUI|MathJax|core-js|Plyr|"React Router"|Lenis|"Framer Motion"|Lucide|shadcn/ui) printf 'JavaScript' ;;
     Cloudflare|"Cloudflare Bot Management"|Akamai|Fastly|Sucuri|Incapsula|Modsecurity|Netlify|"Amazon CloudFront") printf 'WAF / CDN' ;;
     OpenSSL) printf 'Library' ;;
     Ubuntu|Debian|CentOS|"Amazon Linux"|"Windows Server") printf 'Operating System' ;;
     HTTP/2|HTTP/3) printf 'Protocol' ;;
     "Google Analytics"|"Google Tag Manager") printf 'Analytics' ;;
     "Font Awesome") printf 'Font' ;;
+    PayPal|Calendly) printf 'Online Service' ;;
     *) printf 'Technology' ;;
   esac
 }
@@ -1802,9 +1919,12 @@ register_default_plugins() {
   PROBING_STAGES=(
     stage_probing_httpx
     stage_probe_testssl
+    stage_probing_browser
     stage_probing_wappy
     stage_probing_whatweb
     stage_probing_retire
+    stage_probing_library_signatures
+    stage_probing_library_functions
   )
   DEEP_STAGES=(
     stage_deep_whatweb_aggressive
@@ -1812,6 +1932,8 @@ register_default_plugins() {
     route_cms_scanners
     stage_deep_fingerprints
     stage_deep_release_files
+    stage_deep_version_pages
+    drop_lookalikes
     stage_deep_nmap
     stage_deep_error_provocation
   )
@@ -2014,7 +2136,8 @@ stage_probing_httpx() {
   : > "$HTTPX_HEADERS"
   local rc=0
   # -silent -td -sc -server plus JSON for structured parse; include response headers for WAF heuristics.
-  run_timed httpx -u "$TARGET_URL" -silent -duc -td -sc -server -title -json \
+  # -nfs: keep the scheme of the target. A server can answer both, and differently.
+  run_timed httpx -u "$TARGET_URL" -nfs -silent -duc -td -sc -server -title -json \
     -include-response-header -timeout "$TIMEOUT_SECS" \
     -o "$HTTPX_JSON" </dev/null >/dev/null 2>"$VERS_TMPDIR/httpx.err" || rc=$?
 
@@ -2186,6 +2309,65 @@ stage_probing_wappy() {
   done < "$WAPPY_JSONL"
 }
 
+# A name's letters and digits, to compare spellings: "Chart.js" and "chartjs" are the same.
+name_key() {
+  local key="${1,,}"
+  printf '%s' "${key//[^a-z0-9]/}"
+}
+
+# Load the names that the technology list and NVD use.
+load_technology_names() {
+  local key name vendor product
+  if [[ -f "$BROWSER_FINGERPRINTS" ]]; then
+    while IFS=$'\t' read -r key name; do
+      [[ -n "$name" ]] && LISTED_NAMES[$key]="$name"
+    done < <(jq -r '.apps | keys | map([(ascii_downcase | gsub("[^a-z0-9]"; "")), .])
+      | group_by(.[0])[] | select(length == 1 and .[0][0] != "") | .[0] | @tsv' "$BROWSER_FINGERPRINTS" 2>/dev/null || true)
+  fi
+  if [[ -f "$PRODUCT_NAMES_DB" ]]; then
+    while IFS=$'\t' read -r name vendor product; do
+      [[ -z "$name" || "$name" == \#* ]] || PRODUCT_NAMES[$(name_key "$name")]="$vendor|$product"
+    done < <(read_table "$PRODUCT_NAMES_DB")
+  fi
+}
+
+# Open the page in a headless browser. It runs the page's scripts as for a visitor, so it sees
+# what no download of the page alone shows: libraries inside bundles, their version variables,
+# pages behind a script or meta redirect, and scripts that other scripts load.
+stage_probing_browser() {
+  log_stage "Stage  ·  page in a headless browser"
+  if ! have_cmd node || [[ ! -f "$SCRIPT_DIR/browser-detect.js" || ! -f "$BROWSER_FINGERPRINTS" ]]; then
+    log_warn "Browser stage skipped (optional): needs node, playwright-core, a Chromium and fingerprints_data.json"
+    return 0
+  fi
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+  local url out="$ARTIFACTS_DIR/browser.json" final name version category type location value inferred file source
+  while IFS= read -r url; do
+    [[ -n "$url" ]] || continue
+    stage_delay
+    if ! VERS_USER_AGENT="$RANDOM_UA" timeout -k 5 "$BROWSER_TIMEOUT_SECS" node "$SCRIPT_DIR/browser-detect.js" \
+        "$url" "$BROWSER_FINGERPRINTS" "$JS_DIR" > "$out" 2> "$VERS_TMPDIR/browser.err" </dev/null; then
+      log_warn "The browser could not read $url: $(head -n 1 "$VERS_TMPDIR/browser.err" | cut -c1-200)"
+      continue
+    fi
+    final="$(jq -r '.url' "$out")"
+    while IFS=$'\x1f' read -r name version category type location value inferred; do
+      [[ -n "$name" ]] || continue
+      [[ "$category" != "Technology" ]] || category="$(guess_category "$name")"
+      record_finding "$category" "$name" "$version" "browser" "probing" \
+        "$([[ "$inferred" == true ]] && printf 'Inferred')" "$type" "$location" "$value" "$final"
+    done < <(jq -r '.technologies[] | [.name, .version, .category, .type, .location, .value, (.inferred | tostring)]
+      | map(gsub("[\u0000-\u001f]"; " ")) | join("\u001f")' "$out")
+    while IFS=$'\t' read -r file source; do
+      printf '%s\t%s\n' "$file" "$source" >> "$RETIRE_MAP_FILE"
+    done < <(jq -r '.scripts[] | [.file, .url] | @tsv' "$out")
+    # A page behind a script or meta redirect is one that the other tools do not find.
+    fetch_page "$url" >/dev/null
+    final="${final%%[#?]*}"; source="$(cat "$VERS_TMPDIR/page.url" 2>/dev/null || printf '%s' "$url")"
+    [[ "$(plain_url "$final")" == "$(plain_url "$source")" ]] || append_live_url "$final"
+  done < <(head -n 3 "$LIVE_URLS_FILE")
+}
+
 stage_probing_whatweb() {
   log_stage "Stage 5  ·  WhatWeb (standard, non-aggressive)"
   if ! have_cmd whatweb; then
@@ -2193,6 +2375,15 @@ stage_probing_whatweb() {
     return 0
   fi
   _whatweb_run 1 "whatweb" "probing"
+}
+
+# True when the technology list knows the name, or when there is no list to ask.
+is_listed() {
+  (( ${#LISTED_NAMES[@]} )) || return 0
+  local name key
+  name="$(normalize_tech "$1")"
+  key="$(name_key "$name")"
+  [[ -n "${LISTED_NAMES[$key]:-}" || "$(guess_category "$name")" != "Technology" || "$(tech_identity "$name")" != "||a||" ]]
 }
 
 _whatweb_run() {
@@ -2221,6 +2412,12 @@ _whatweb_run() {
       | ( .value.string // [] | if type=="array" then .[0] else . end ) as $str
       | [$name, ($ver // ""), ($str // "")] | @tsv
     ' "$json_file" 2>/dev/null || true)"
+    local other_csrf_cookie
+    other_csrf_cookie="$(jq -r '
+      [ (if type=="array" then .[] else . end) | .plugins.Cookies.string[]? ]
+      | if any(.[]; test("^(csrftoken$|django_)")) then empty
+        else first(.[] | select(test("csrftoken"; "i"))) // empty end
+    ' "$json_file" 2>/dev/null || true)"
     local name ver extra
     while IFS=$'\t' read -r name ver extra; do
       [[ -z "$name" ]] && continue
@@ -2238,6 +2435,14 @@ _whatweb_run() {
       if version_found "$name" && [[ -z "$ver" ]]; then
         continue
       fi
+      # Many WhatWeb plugins describe a page, not a technology. Without a version, only
+      # names that are technologies elsewhere count.
+      is_listed "$name" || [[ -n "$ver" ]] || continue
+      # Its Django rule accepts any cookie with "csrftoken" in its name, such as "X-CSRFToken",
+      # which other frameworks set too. Django's own cookie is exactly "csrftoken".
+      [[ "$name" == Django && -n "$other_csrf_cookie" ]] && continue
+      # It reads Matomo's change log, which does not name every release.
+      [[ "${name,,}" == matomo ]] && ver=""
       record_finding "$(guess_category "$name")" "$name" "$ver" "$source" "$stage" "" \
         "plugin" "$name" "${extra:-$ver}" "$url"
     done <<< "$rows"
@@ -2287,7 +2492,7 @@ stage_probing_retire() {
     page="$(fetch_page "$url")"
     [[ -n "$page" ]] || continue
     url="$(cat "$VERS_TMPDIR/page.url")"
-    scripts="$(page_scripts "$page")"
+    scripts="$(page_scripts "$page"; inline_script_urls "$page" "$url")"
     while IFS= read -r src; do
       [[ -z "$src" ]] && continue
       [[ "${src,,}" == data:* ]] && continue
@@ -2302,7 +2507,7 @@ stage_probing_retire() {
     done <<< "$scripts"
   done < "$LIVE_URLS_FILE"
 
-  if [[ ! -s "$RETIRE_SCRIPTS_FILE" ]]; then
+  if [[ ! -s "$RETIRE_SCRIPTS_FILE" && ! -s "$RETIRE_MAP_FILE" ]]; then
     log_verbose "No JavaScript files discovered for Retire.js"
     return 0
   fi
@@ -2312,6 +2517,7 @@ stage_probing_retire() {
   local i=0 jsfile jsurl
   while IFS= read -r jsurl || [[ -n "$jsurl" ]]; do
     [[ -z "$jsurl" ]] && continue
+    awk -F'\t' -v u="$jsurl" '$2 == u { found = 1 } END { exit !found }' "$RETIRE_MAP_FILE" && continue
     ((i++)) || true
     jsfile="$JS_DIR/lib_${i}.js"
     stage_delay
@@ -2383,6 +2589,109 @@ import_retire_results() {
       log_warn "Retire.js: $name ${ver:-?} from ${origin:-unknown} has ${vuln_n} known vulnerabilities"
     fi
   done < "$RETIRE_RESULTS_FILE"
+}
+
+# A data file without the carriage returns that Git adds to text files on Windows: one left
+# in the last column would silently break every comparison with it.
+read_table() { tr -d '\r' < "$1"; }
+
+# Version in HIT, a piece of FILE that a signature matched: its last number with dots. If it
+# has none and ends in a value (="6", or ="1.3.32" kept in a variable, as minified code does:
+# =hd), that value. A name with several values in the file belongs to different code: no version.
+signature_version() {
+  local hit="$1" file="$2" version name values
+  version="$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1 || true)"
+  if [[ -z "$version" && "$hit" =~ =[\"\']([0-9]+)[\"\']$ ]]; then
+    version="${BASH_REMATCH[1]}"
+  elif [[ -z "$version" && "$hit" =~ =([A-Za-z_$][A-Za-z0-9_$]*)$ ]]; then
+    name="${BASH_REMATCH[1]//\$/\\$}"
+    values="$(grep -aoE -- "(^|[^A-Za-z0-9_$.])${name}=[\"'][^\"']*[\"']" "$file" \
+      | sed -E "s/^.*=[\"']//; s/[\"']$//" | sort -u || true)"
+    [[ "$values" =~ ^[0-9]+(\.[0-9]+)*$ ]] && version="$values"
+  fi
+  printf '%s' "$version"
+}
+
+# Record the libraries whose signature for KIND (page, js or css) is in FILE.
+match_library_signatures() {
+  local kind="$1" file="$2" url="$3" tech where regex hit version found confidence
+  while IFS=$'\t' read -r tech where regex; do
+    [[ "$where" == "$kind" ]] || continue
+    while IFS= read -r hit; do
+      version="$(signature_version "$hit" "$file")"
+      found="" confidence="medium"
+      # Without a version the text only shows that the library is there.
+      [[ -n "$version" ]] || { found="Inferred"; confidence="none"; }
+      record_finding "$(guess_category "$tech")" "$tech" "$version" \
+        "library-signatures" "probing" "$found" "javascript_library" "$tech" "$hit" "$url" "$confidence"
+    done < <(grep -aoE -- "$regex" "$file" | sort -u | head -n 5 || true)
+  done < <(read_table "$LIBRARY_SIGNATURES_DB")
+}
+
+stage_probing_library_signatures() {
+  log_stage "Stage  ·  library versions in pages, scripts and styles"
+  [[ -f "$LIBRARY_SIGNATURES_DB" ]] || { log_warn "library-signatures.tsv not found — skipping"; return 0; }
+  [[ -s "$LIVE_URLS_FILE" ]] || printf '%s\n' "$TARGET_URL" > "$LIVE_URLS_FILE"
+  local url page href file="$VERS_TMPDIR/library.body" seen=$'\n'
+  while IFS= read -r url || [[ -n "$url" ]]; do
+    [[ -n "$url" ]] || continue
+    stage_delay
+    page="$(fetch_page "$url")"
+    [[ -n "$page" ]] || continue
+    url="$(cat "$VERS_TMPDIR/page.url")"
+    sed 's#\\/#/#g' <<< "$page" > "$file"
+    match_library_signatures page "$file" "$url"
+    while IFS= read -r href; do
+      [[ -n "$href" && "${href,,}" != data:* ]] || continue
+      href="$(resolve_url "$url" "$href")"
+      [[ "$seen" != *$'\n'"$href"$'\n'* ]] || continue
+      seen+="$href"$'\n'
+      stage_delay
+      rm -f "$file"
+      run_timed curl -sS -L -A "$RANDOM_UA" --max-time "$TIMEOUT_SECS" -o "$file" "$href" 2>/dev/null || true
+      [[ -s "$file" ]] && match_library_signatures css "$file" "$href"
+    done < <(page_stylesheets "$page" | head -n 10)
+  done < "$LIVE_URLS_FILE"
+
+  # The scripts were downloaded for Retire.js.
+  while IFS=$'\t' read -r file url; do
+    match_library_signatures js "$JS_DIR/$file" "$url"
+  done < "$RETIRE_MAP_FILE"
+}
+
+# The major version of a technology that states only that, such as "6".
+tech_major() {
+  [[ "${FINDINGS_CONFIDENCE[$1]:-}" != Major ]] || printf '%s' "${FINDINGS_VERSION[$1]%%.*}"
+}
+
+# Compare the functions in the page's scripts with those in each release of common libraries.
+# Build tools remove version numbers from packed scripts, but the functions stay recognizable.
+stage_probing_library_functions() {
+  log_stage "Stage  ·  packed libraries compared with known releases"
+  if ! have_cmd node || [[ ! -f "$SCRIPT_DIR/bundle-detect.js" || ! -f "$LIBRARY_FUNCTIONS_DB" ]]; then
+    log_warn "Packed libraries skipped (optional): needs node, acorn, acorn-walk and library-functions.tsv.gz"
+    return 0
+  fi
+  local files=("$JS_DIR"/*.js) out="$ARTIFACTS_DIR/library-functions.jsonl"
+  [[ -f "${files[0]}" ]] || return 0
+  if ! timeout -k 5 "$BUNDLE_TIMEOUT_SECS" node "$SCRIPT_DIR/bundle-detect.js" "$LIBRARY_FUNCTIONS_DB" "${files[@]}" \
+      > "$out" 2> "$VERS_TMPDIR/bundle.err" </dev/null; then
+    log_warn "Packed libraries could not be compared: $(head -n 1 "$VERS_TMPDIR/bundle.err" | cut -c1-200)"
+    return 0
+  fi
+  local name version matched seen file url found level major
+  while IFS=$'\x1f' read -r name version matched seen file; do
+    # A version that the library states itself is better than a comparison.
+    version_found "$name" && continue
+    major="$(tech_major "$name")"
+    [[ -z "$major" ]] || version="$(jq -r --arg n "$name" --arg m "$major" 'select(.name == $n) | .majors[$m] // .version' "$out")"
+    found="" level="medium"
+    [[ "$version" != *" - "* ]] || level="low"
+    [[ -n "$version" ]] || { found="Inferred"; level="none"; }
+    url="$(awk -F'\t' -v f="$(basename "$file")" '$1 == f { print $2; exit }' "$RETIRE_MAP_FILE" 2>/dev/null || true)"
+    record_finding "$(guess_category "$name")" "$name" "$version" "library-functions" "probing" "$found" \
+      "javascript_library" "$name" "$matched of $seen recognized functions fit ${version:-no single known release}" "${url:-$TARGET_URL}" "$level"
+  done < <(jq -r '[.name, .version, .matched, .seen, .script] | map(tostring) | join("\u001f")' "$out")
 }
 
 _https_live() {
@@ -3286,6 +3595,65 @@ narrow_releases() {
       if (files) print (first == last ? first : first " - " last) }'
 }
 
+# The names that the page's title consists of: "Sign In - Airflow" has the parts "Sign In" and
+# "Airflow".
+title_parts() {
+  local file="$ARTIFACTS_DIR/browser.json"
+  [[ -s "$file" ]] || return 0
+  jq -r '.title // "" | gsub("[\u0000-\u001f]"; " ") | splits(" +(?:[-|·•–—:]|by) +|: +")
+    | gsub("^ +| +$"; "") | select(. != "")' "$file"
+}
+
+# Read the version from a page where a product shows it to every visitor, such as Gitea's
+# /api/v1/version. A product is asked when it was seen, or when the page's title names it. A
+# title alone proves nothing, so such a product is recorded only if its page answers.
+stage_deep_version_pages() {
+  log_stage "Stage  ·  public version pages of detected products"
+  [[ -f "$VERSION_PAGES_DB" ]] || { log_warn "version-pages.tsv not found — skipping"; return 0; }
+  local tech path regex always hit version part body="$VERS_TMPDIR/version.body" home="$VERS_TMPDIR/home.body"
+  local -A titled=()
+  while IFS= read -r part; do
+    titled[$(normalize_tech "$part")]=1
+  done < <(title_parts)
+  while IFS=$'\t' read -r tech path regex always; do
+    [[ -n "$tech" && "$tech" != \#* ]] || continue
+    tech="$(normalize_tech "$tech")"
+    [[ -n "${FINDINGS_VERSION[$tech]:-}${titled[$tech]:-}${always:-}" ]] || continue
+    version_found "$tech" && continue
+    if [[ "$path" == "/" && -f "$home" ]]; then
+      cp "$home" "$body"
+    else
+      stage_delay
+      fetch_page "${TARGET_URL%/}${path}" | tr '\r\n' '  ' > "$body"
+      [[ "$path" != "/" ]] || cp "$body" "$home"
+    fi
+    hit="$(grep -aoiE -m 1 -- "$regex" "$body" | head -n 1 || true)"
+    version="$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$hit" | tail -n 1 || true)"
+    [[ -n "$version" ]] || continue
+    record_finding "$(guess_category "$tech")" "$tech" "$version" "version-pages" "deep" "" \
+      "version_page" "$path" "$hit" "${TARGET_URL%/}${path}"
+  done < <(read_table "$VERSION_PAGES_DB")
+}
+
+forget_finding() {
+  local array
+  for array in $(compgen -A variable FINDINGS_); do
+    [[ "$(declare -p "$array" 2>/dev/null)" == "declare -A"* ]] && unset "${array}[$1]"
+  done
+}
+
+# A product that grew out of another one still answers like it. Keep only the one that is
+# really there: Nextcloud's /status.php also looks like ownCloud's.
+drop_lookalikes() {
+  local pair real lookalike
+  for pair in "Nextcloud|ownCloud" "Redmine|Chiliproject"; do
+    real="${pair%|*}"; lookalike="$(normalize_tech "${pair#*|}")"
+    [[ -n "${FINDINGS_VERSION[$real]:-}" && -n "${FINDINGS_VERSION[$lookalike]:-}" ]] || continue
+    log_verbose "Dropped $lookalike: the website runs $real"
+    forget_finding "$lookalike"
+  done
+}
+
 # Compare public files of a detected product with the copies in each of its releases.
 stage_deep_release_files() {
   log_stage "Stage  ·  public files compared with known releases"
@@ -3301,18 +3669,18 @@ stage_deep_release_files() {
       fetch_page "${TARGET_URL%/}${path}" > "$body"
       [[ -s "$body" ]] || continue
       version="$(awk -F'\t' -v t="$tech" -v p="$path" -v h="$(git_blob_id "$body")" \
-        '$1 == t && $2 == p && $3 == h { print $4 }' "$RELEASE_FILES_DB")"
+        '$1 == t && $2 == p && $3 == h { print $4 }' <(read_table "$RELEASE_FILES_DB"))"
       [[ -n "$version" ]] || continue
       lists+="$version"$'\n'
       matched+="${matched:+, }$path"
-    done < <(awk -F'\t' -v t="$tech" '$1 == t && !seen[$2]++ { print $2 }' "$RELEASE_FILES_DB")
+    done < <(awk -F'\t' -v t="$tech" '$1 == t && !seen[$2]++ { print $2 }' <(read_table "$RELEASE_FILES_DB"))
     [[ -n "$lists" ]] || { log_verbose "No public file of $tech matches a known release"; continue; }
     version="$(printf '%s' "$lists" | narrow_releases)"
     # Not "high": a build made between two releases can have the same public files.
     level="medium"; [[ "$version" == *" - "* ]] && level="low"
     record_finding "$(guess_category "$tech")" "$tech" "$version" "release-files" "deep" "" \
       "asset_hash" "${matched%%, *}" "identical to release $version: $matched" "${TARGET_URL%/}${matched%%, *}" "$level"
-  done < <(awk -F'\t' '!/^#/ && !seen[$1]++ { print $1 }' "$RELEASE_FILES_DB")
+  done < <(awk -F'\t' '!/^#/ && !seen[$1]++ { print $1 }' <(read_table "$RELEASE_FILES_DB"))
 }
 
 # =============================================================================
@@ -3682,6 +4050,7 @@ main() {
   check_dependencies
   setup_workspace
   register_default_plugins
+  load_technology_names
 
   log_info "Pipeline start (timeout=${TIMEOUT_SECS}s delay=${DELAY_SECS}s)"
 
